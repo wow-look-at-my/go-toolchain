@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -33,11 +34,13 @@ type cacheServer struct {
 	indexGets int
 	requests  int
 	builds    set.Set[string]
+	// toolchains holds each toolchain label a request carried.
+	toolchains set.Set[string]
 }
 
 func newCacheServer(t *testing.T) *cacheServer {
 	t.Helper()
-	srv := &cacheServer{builds: set.New[string]()}
+	srv := &cacheServer{builds: set.New[string](), toolchains: set.New[string]()}
 	srv.Server = httptest.NewServer(http.HandlerFunc(srv.serve))
 	t.Cleanup(srv.Close)
 	return srv
@@ -66,6 +69,9 @@ func (srv *cacheServer) serve(w http.ResponseWriter, r *http.Request) {
 	srv.mu.Lock()
 	srv.requests++
 	srv.builds.Add(r.Header.Get(cacheclient.HeaderBuild))
+	if label := r.Header.Get(cacheclient.HeaderToolchain); label != "" {
+		srv.toolchains.Add(label)
+	}
 	srv.mu.Unlock()
 
 	name := strings.TrimPrefix(r.URL.Path, "/"+testBucket+"/")
@@ -94,6 +100,15 @@ func (srv *cacheServer) snapshot() (indexGets, requests, clients int) {
 	srv.mu.Lock()
 	defer srv.mu.Unlock()
 	return srv.indexGets, srv.requests, srv.builds.Len()
+}
+
+// toolchainLabels answers each toolchain label the server has seen, sorted.
+func (srv *cacheServer) toolchainLabels() []string {
+	srv.mu.Lock()
+	defer srv.mu.Unlock()
+	labels := srv.toolchains.Values()
+	slices.Sort(labels)
+	return labels
 }
 
 // emptyIndexBlob is a GBCI v1 key index holding no keys: the header, then
