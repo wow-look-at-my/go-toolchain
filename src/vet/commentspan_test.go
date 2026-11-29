@@ -38,8 +38,6 @@ func twoSentences(chars int) string {
 	return head + strings.Repeat("x", chars-headChars)
 }
 
-// runCommentSpanOn writes src to a real file (checkCommentSpanFile reads the
-// file back from disk to measure it) and runs the analyzer over it.
 func runCommentSpanOn(t *testing.T, src string) []logger.Warning {
 	t.Helper()
 	t.Serial() // The dedup record and the counters belong to the run.
