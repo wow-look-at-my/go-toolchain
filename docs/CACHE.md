@@ -8,6 +8,8 @@ It owns the cache for the whole run. `cacheclient.OpenCache` makes the earliest 
 
 It sets `GOCACHE` to the directory it opened, because a go command refuses an owner of another directory. Every go command is then a child: no index download and no store connection of its own. The pipeline drains the uploads and releases the names as it exits. `TestPipelineIsTheOnlyStoreClient` runs a whole pipeline against a fake store and fails when the store sees more than one client or more than one index download.
 
+The pipeline labels the store's uploads as the go command it links does: the fork's version without a publish stamp. This also covers then `compile=` and the ID of the linked compiler. It reads that ID from its own `tool compile -V=full` line (`src/buildcache/toolchainlabel.go`). The store keys the look-ahead on the label, and its dashboard reads a changed label as a changed compiler. The version of the pipeline alone stays the same when the compiler changes.
+
 The CI cache-config check moved into gosmopolitan itself (`cmd/go/internal/cache`'s `validateCIShared`, called from `initDefaultCache`). It now fails outright, with no downgrade-to-warning knob, when CI is set and `GO_BUILDCACHE_CONFIG` is not. `GO_BUILDCACHE_CONFIG` reaches gosmopolitan's `cmd/go` through plain environment inheritance, since every `go build`/`go test` invocation is a child process of this binary.
 
 ## History
