@@ -3,6 +3,7 @@
 package cmd
 
 import (
+	"os"
 	"path/filepath"
 	"time"
 
@@ -57,6 +58,20 @@ func waitForCommentScan() {
 	scan.report()
 }
 
+// writeHeader writes the header slopfix names for the file, and prints the diff under its rule.
+func writeHeader(full, shown string) bool {
+	src, err := os.ReadFile(full)
+	if err != nil {
+		return false
+	}
+	fixed := commentfix.WriteHeader(full, string(src))
+	if fixed == string(src) || commentfix.WriteFile(full, fixed) != nil {
+		return false
+	}
+	logger.Output("   [%s] %s\n%s", commentfix.IDHeader, shown, commentfix.UnifiedDiff(shown, string(src), fixed))
+	return true
+}
+
 // report prints what the sweep did after the fact. The phase ran beside other
 // output and cannot narrate itself while it works.
 func (c *commentScan) report() {
@@ -85,9 +100,12 @@ func (c *commentScan) report() {
 		logger.WarnFile(finding.Path, "%s:%d:%d: %q is a number in a comment: %s",
 			finding.Path, finding.Line, finding.Col, finding.Number, commentfix.Remedy)
 	}
-	// comments/header is a warning in slopfix. Here each file without a header spends one warning of the budget.
+	// The sweep writes only what the branch changed. A header it left is written here, and warns only when no write lands.
 	for _, header := range result.Headers {
 		path := c.relative(header.Path)
+		if writeHeader(header.Path, path) {
+			continue
+		}
 		logger.WarnFile(path, "%s:%d: %s: the file opens with no header comment. `slopfix fix %s` writes the header %q",
 			path, header.Line, commentfix.IDHeader, path, header.Sentence)
 	}

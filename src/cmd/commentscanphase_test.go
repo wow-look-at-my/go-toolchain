@@ -3,6 +3,7 @@ package cmd
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -39,8 +40,8 @@ func TestTheSweepRepairsTheTreeAndReportsIt(t *testing.T) {
 	assert.Contains(t, string(src), "func f() {}", "the repair stays inside the comment")
 }
 
-// A file with no header spends one counted warning, although the branch did not change it.
-func TestAFileWithNoHeaderSpendsOneWarning(t *testing.T) {
+// A file with no header gets one and spends no warning, although the branch did not change it.
+func TestAFileWithNoHeaderGetsOne(t *testing.T) {
 	t.Serial()
 	logger.ResetWarnCount()
 	defer logger.ResetWarnCount()
@@ -55,14 +56,19 @@ func TestAFileWithNoHeaderSpendsOneWarning(t *testing.T) {
 	<-scan.done
 	scan.report()
 
-	assert.Equal(t, int64(1), logger.WarnCount())
-	warnings := logger.EmittedWarnings()
-	require.Len(t, warnings, 1)
-	assert.Contains(t, warnings[0].Message, "a.go:1: comments/header")
-	assert.Contains(t, warnings[0].Message, "`slopfix fix a.go` writes the header")
+	assert.Equal(t, int64(0), logger.WarnCount())
+	assert.Empty(t, logger.EmittedWarnings())
 	src, err := os.ReadFile(filepath.Join(dir, "a.go"))
 	require.NoError(t, err)
-	assert.Equal(t, "package p\n\n// Load reads the settings.\nfunc Load() {}\n", string(src), "the sweep writes only what the branch changed")
+	assert.True(t, strings.HasPrefix(string(src), "//"), "the file opens on a header:\n%s", src)
+	assert.Contains(t, string(src), "package p\n\n// Load reads the settings.\nfunc Load() {}\n")
+
+	// A second run finds nothing left to write.
+	again := startCommentScan(dir)
+	<-again.done
+	again.report()
+	assert.Empty(t, again.result.Headers)
+	assert.Equal(t, int64(0), logger.WarnCount())
 }
 
 // The join is what the build waits on, and a run that started no sweep must

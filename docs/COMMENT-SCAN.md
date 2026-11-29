@@ -67,7 +67,7 @@ slopfix's `comments/header` rule reports a source file that opens on code althou
 
 In a file the branch changed, the sweep writes the header, the same way it repairs a number there. The diff prints under `comments/header`.
 
-Every other file of the walk is read and not written. Each one that still has no header is a `WarnFile` warning that names the file and says that `slopfix fix <file>` writes the header. These warnings count toward the budget for the whole tree, not only for the branch. In a fork, only a file whose first code line the fork wrote is reported.
+The sweep reads every other file of the walk and does not write it. The phase writes the header of each one when it reports, after the join and ahead of vet, and prints the diff the same way. A header that no write lands for is a `WarnFile` warning that names the file. In a fork, only a file whose first code line the fork wrote is reported.
 
 ## Scope
 
