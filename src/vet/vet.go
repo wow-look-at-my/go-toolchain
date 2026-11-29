@@ -369,6 +369,18 @@ func vetOneConfig(patterns []string, tagCfg buildtags.Config, ed Editor, report 
 				}
 			}
 		}
+		// A comment cut skips the uncommitted-changes guard, as the comment scan does.
+		if results, ok := action.Result.([]*CommentCuts); ok {
+			for _, result := range results {
+				wrote, err := result.Apply(ed)
+				if err != nil {
+					return false, fmt.Errorf("failed to cut comments: %w", err)
+				}
+				if wrote {
+					filesChanged = true
+				}
+			}
+		}
 		// Surgical byte-edit fixes (testifycast conversions).
 		if results, ok := action.Result.([]*CastEdits); ok {
 			for _, result := range results {

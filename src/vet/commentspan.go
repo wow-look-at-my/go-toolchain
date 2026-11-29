@@ -5,6 +5,7 @@ package vet
 import (
 	"fmt"
 	"go/ast"
+	"go/token"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -25,7 +26,7 @@ var CommentSpanAnalyzer = &analysis.Analyzer{
 	Name:       "commentspan",
 	Doc:        "reports a comment longer than the code it documents",
 	Run:        runCommentSpan,
-	ResultType: reflect.TypeOf([]*ASTFixes{}),
+	ResultType: reflect.TypeOf([]*CommentCuts{}),
 }
 
 // commentSpanCharFloor is the char allowance every comment gets, regardless of code size.
@@ -40,40 +41,55 @@ func resetCommentSpanWarnings() { commentSpanWarned.Clear() }
 var commentSpanGeneratedRe = regexp.MustCompile(`^// Code generated .* DO NOT EDIT\.$`)
 
 func runCommentSpan(pass *analysis.Pass) (any, error) {
+	var out []*CommentCuts
 	for _, file := range pass.Files {
-		checkCommentSpanFile(pass, file)
+		filename := pass.Fset.Position(file.Pos()).Filename
+		if gomod.IsNestedModule(filepath.Dir(filename)) {
+			continue
+		}
+		src, err := os.ReadFile(filename)
+		if err != nil {
+			continue
+		}
+		if hits := commentSpanHits(pass.Fset, file, src); len(hits) > 0 {
+			out = append(out, &CommentCuts{Filename: filename, Hits: hits})
+		}
 	}
-	return []*ASTFixes(nil), nil
+	return out, nil
 }
 
-// checkCommentSpanFile measures every comment group in file against the node
-// ast.NewCommentMap associates it with.
-func checkCommentSpanFile(pass *analysis.Pass, file *ast.File) {
-	if len(file.Comments) == 0 {
-		return
-	}
-	filename := pass.Fset.Position(file.Pos()).Filename
-	if gomod.IsNestedModule(filepath.Dir(filename)) || commentSpanIsGenerated(file) {
-		return
-	}
-	src, err := os.ReadFile(filename)
-	if err != nil {
-		return
-	}
+// commentSpanHit is a comment group bigger than its code, with the budget it broke.
+type commentSpanHit struct {
+	group     *ast.CommentGroup
+	line      int
+	maxLines  int
+	charLimit int
+	message   string
+}
 
+// commentSpanHits measures every comment group in file against the node
+// ast.NewCommentMap associates it with.
+func commentSpanHits(fset *token.FileSet, file *ast.File, src []byte) []commentSpanHit {
+	if len(file.Comments) == 0 || commentSpanIsGenerated(file) {
+		return nil
+	}
 	nodeOf := make(map[*ast.CommentGroup]ast.Node, len(file.Comments))
-	for node, groups := range ast.NewCommentMap(pass.Fset, file, file.Comments) {
+	for node, groups := range ast.NewCommentMap(fset, file, file.Comments) {
 		for _, g := range groups {
 			nodeOf[g] = node
 		}
 	}
 
+	var hits []commentSpanHit
 	for _, g := range file.Comments {
 		if g == file.Doc {
 			continue
 		}
-		checkCommentGroup(pass, src, g, nodeOf[g])
+		if hit, over := checkCommentGroup(fset, src, g, nodeOf[g]); over {
+			hits = append(hits, hit)
+		}
 	}
+	return hits
 }
 
 // commentSpanIsGenerated reports whether file's header carries the canonical
@@ -92,19 +108,19 @@ func commentSpanIsGenerated(file *ast.File) bool {
 	return false
 }
 
-// checkCommentGroup warns when g is bigger than node, the thing it documents.
-func checkCommentGroup(pass *analysis.Pass, src []byte, g *ast.CommentGroup, node ast.Node) {
+// checkCommentGroup answers a hit when g is bigger than node, the thing it documents.
+func checkCommentGroup(fset *token.FileSet, src []byte, g *ast.CommentGroup, node ast.Node) (commentSpanHit, bool) {
 	if node == nil {
-		return
+		return commentSpanHit{}, false
 	}
 	commentText, ok := commentSpanText(g)
 	if !ok {
-		return // every line was a directive
+		return commentSpanHit{}, false // every line was a directive
 	}
-	start := pass.Fset.Position(node.Pos())
-	end := pass.Fset.Position(node.End())
+	start := fset.Position(node.Pos())
+	end := fset.Position(node.End())
 	if start.Offset < 0 || end.Offset > len(src) || start.Offset > end.Offset {
-		return
+		return commentSpanHit{}, false
 	}
 	thingText := string(src[start.Offset:end.Offset])
 
@@ -120,9 +136,15 @@ func checkCommentGroup(pass *analysis.Pass, src []byte, g *ast.CommentGroup, nod
 		fmt.Fprintf(&msg, "\n %d comment chars > %d code chars = %d chars too long", cChars, charLimit, cChars-charLimit)
 	}
 	if msg.Len() == 0 {
-		return
+		return commentSpanHit{}, false
 	}
-	warnAt(&commentSpanWarned, pass, g.Pos(), "comment is longer than the code it documents.%s", msg.String())
+	return commentSpanHit{
+		group:     g,
+		line:      fset.Position(g.Pos()).Line,
+		maxLines:  tLines,
+		charLimit: charLimit,
+		message:   "comment is longer than the code it documents." + msg.String(),
+	}, true
 }
 
 // commentSpanText joins a comment group's non-directive lines, so a //go:build

@@ -61,8 +61,12 @@ func runCommentSpanOn(t *testing.T, src string) []logger.Warning {
 			t.Fatal("commentspan warns; it never fails a build")
 		},
 	}
-	_, err = runCommentSpan(pass)
+	result, err := runCommentSpan(pass)
 	require.NoError(t, err)
+	for _, cuts := range result.([]*CommentCuts) {
+		_, err := cuts.Apply(NewEditor(false))
+		require.NoError(t, err)
+	}
 	return logger.EmittedWarnings()
 }
 

@@ -1,0 +1,121 @@
+package vet
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/wow-look-at-my/go-toolchain/src/logger"
+)
+
+// cutFixture writes src to a file and answers its cuts, as the analyzer reports them.
+func cutFixture(t *testing.T, src string) *CommentCuts {
+	t.Helper()
+	t.Serial()
+	resetCommentSpanWarnings()
+	logger.ResetWarnCount()
+	t.Cleanup(logger.ResetWarnCount)
+	path := filepath.Join(t.TempDir(), "fixture.go")
+	require.NoError(t, os.WriteFile(path, []byte(src), 0o644))
+	_, hits, err := parseCommentSpanHits(path, []byte(src))
+	require.NoError(t, err)
+	require.NotEmpty(t, hits, "the fixture must hold an overlong comment")
+	return &CommentCuts{Filename: path, Hits: hits}
+}
+
+// applyCut runs the fix editor over the fixture and answers the file it left.
+func applyCut(t *testing.T, src string) string {
+	t.Helper()
+	cuts := cutFixture(t, src)
+	wrote, err := cuts.Apply(NewEditor(true))
+	require.NoError(t, err)
+	require.True(t, wrote, "the fix editor writes the cut")
+	got, err := os.ReadFile(cuts.Filename)
+	require.NoError(t, err)
+	_, hits, err := parseCommentSpanHits(cuts.Filename, got)
+	require.NoError(t, err, "the cut file still parses:\n%s", got)
+	assert.Empty(t, hits, "no comment is overlong after the cut:\n%s", got)
+	assert.Empty(t, logger.EmittedWarnings(), "a repaired comment spends no warning")
+	return string(got)
+}
+
+func TestCommentCutKeepsTheOpeningSentence(t *testing.T) {
+	const src = `package p
+
+// beta is the second value. The loader reads it after alpha. The
+// workers read it on every pass. Nothing writes it after startup.
+var beta = 2
+`
+	got := applyCut(t, src)
+	assert.Contains(t, got, "// beta is the second value.")
+	assert.Contains(t, got, "var beta = 2")
+}
+
+func TestCommentCutJoinsOneSentenceOverManyLines(t *testing.T) {
+	const src = `package p
+
+// alpha holds the value the loader reads from the file on
+// the disk when the process starts
+// and no worker runs.
+var alpha = 1
+`
+	got := applyCut(t, src)
+	assert.Contains(t, got, "// alpha holds the value")
+	assert.Equal(t, 1, strings.Count(got, "//"), "the comment is one line:\n%s", got)
+}
+
+func TestCommentCutTruncatesWhatNoSentenceCutFits(t *testing.T) {
+	long := strings.Repeat("word ", 80)
+	src := "package p\n\nfunc f() {\n\t// " + long + "\n\tx := 1\n\t_ = x\n}\n"
+	got := applyCut(t, src)
+	assert.Contains(t, got, "\t// word word")
+	assert.Contains(t, got, "\tx := 1")
+}
+
+func TestCommentCutTruncatesABlockComment(t *testing.T) {
+	long := strings.Repeat("word ", 80)
+	src := "package p\n\n/*\n * " + long + "\n * " + long + "\n */\nvar x = 1\n"
+	got := applyCut(t, src)
+	assert.Contains(t, got, "/* word word")
+	assert.Contains(t, got, " */\nvar x = 1")
+}
+
+func TestCommentCutKeepsADirective(t *testing.T) {
+	long := strings.Repeat("word ", 80)
+	src := "package p\n\n// " + long + "\n//\n//go:noinline\nfunc f() {}\n"
+	got := applyCut(t, src)
+	assert.Contains(t, got, "\n//go:noinline\nfunc f() {}")
+}
+
+func TestCommentCutWarnsWhereTheEditorDoesNotWrite(t *testing.T) {
+	const src = `package p
+
+// line one. Line two is here.
+// line three.
+const x = 1
+`
+	cuts := cutFixture(t, src)
+	wrote, err := cuts.Apply(NewEditor(false))
+	require.NoError(t, err)
+	assert.False(t, wrote)
+	got, err := os.ReadFile(cuts.Filename)
+	require.NoError(t, err)
+	assert.Equal(t, src, string(got), "a check editor leaves the file alone")
+	require.Len(t, logger.EmittedWarnings(), 1)
+}
+
+func TestCommentCutIsStableOnASecondPass(t *testing.T) {
+	const src = `package p
+
+// line one. Line two is here.
+// line three.
+const x = 1
+`
+	got := applyCut(t, src)
+	again, remaining := cutOverlongComments("fixture.go", []byte(got))
+	assert.Equal(t, got, string(again))
+	assert.Empty(t, remaining)
+}
