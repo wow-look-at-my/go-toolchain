@@ -12,8 +12,8 @@ import (
 // publish stamp, and the compiler ID.
 func TestLabelFromCompilerLine(t *testing.T) {
 	for line, want := range map[string]string{
-		"compile version go1.27.0-cosmo.r999 buildID=lLIMj2AImW7yq1EywbdR\n":      "go1.27.0-cosmo compile=lLIMj2AImW7yq1EywbdR",
-		"compile version go1.27.0-cosmo.r999.r4088 buildID=abc\n":                 "go1.27.0-cosmo compile=abc",
+		"compile version go1.27.0-cosmo.r999 buildID=lLIMj2AImW7yq1EywbdR\n":       "go1.27.0-cosmo compile=lLIMj2AImW7yq1EywbdR",
+		"compile version go1.27.0-cosmo.r999.r4088 buildID=abc\n":                  "go1.27.0-cosmo compile=abc",
 		"compile version go1.27.0-cosmo X:loopvar buildID=action/main/x/content\n": "go1.27.0-cosmo compile=content",
 	} {
 		got, ok := labelFromCompilerLine(line)
