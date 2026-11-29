@@ -24,6 +24,8 @@ type distFile struct {
 var distFiles = []distFile{
 	{"src/internal/runtime/sys/zversion.go", func(string) (string, error) { return "package sys\n", nil }},
 	{"src/internal/buildcfg/zbootstrap.go", buildcfgBody},
+	// The go command hashes this file into each tool ID, so a tree without it names another compiler.
+	{"src/cmd/internal/objabi/zbootstrap.go", func(string) (string, error) { return "package objabi\n", nil }},
 	{"src/cmd/go/internal/cfg/zdefaultcc.go", func(string) (string, error) {
 		return defaultCCBody("cfg", "DefaultPkgConfig", "DefaultCC", "DefaultCXX"), nil
 	}},
