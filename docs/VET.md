@@ -215,3 +215,9 @@ The remedy is the standard library. So it costs a consumer no dependency. The se
 ## commentnumbers: moved out of vet
 
 The comment-number rule is not an analyzer. It reads a syntax tree of its own rather than a type-checked package, so it covers every language and runs beside the dependency work. See [COMMENT-SCAN.md](COMMENT-SCAN.md).
+
+## commentspan: a comment longer than its code
+
+`src/vet/commentspan.go` measures each comment group against the node it documents, by lines and by characters. `src/vet/commentspancut.go` repairs every hit. It runs the `comments/length` cut of slopfix on the file. A comment that the cut leaves over budget becomes one truncated line. The diff prints under the rule name.
+
+The cut writes a file with uncommitted changes too, as the comment scan does. On CI the editor does not write, so each hit is a warning there.
