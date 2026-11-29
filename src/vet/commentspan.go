@@ -44,7 +44,7 @@ func runCommentSpan(pass *analysis.Pass) (any, error) {
 	var out []*CommentCuts
 	for _, file := range pass.Files {
 		filename := pass.Fset.Position(file.Pos()).Filename
-		if gomod.IsNestedModule(filepath.Dir(filename)) {
+		if commentSpanForeign(filepath.Dir(filename)) {
 			continue
 		}
 		src, err := os.ReadFile(filename)
@@ -56,6 +56,19 @@ func runCommentSpan(pass *analysis.Pass) (any, error) {
 		}
 	}
 	return out, nil
+}
+
+// commentSpanForeign reports a directory whose text belongs to another module.
+// The module root holds a go.mod too, and vet runs from it, so it is never foreign.
+func commentSpanForeign(dir string) bool {
+	if cwd, err := os.Getwd(); err == nil {
+		here, errHere := filepath.EvalSymlinks(cwd)
+		there, errThere := filepath.EvalSymlinks(dir)
+		if errHere == nil && errThere == nil && here == there {
+			return false
+		}
+	}
+	return gomod.IsNestedModule(dir)
 }
 
 // commentSpanHit is a comment group bigger than its code, with the budget it broke.
