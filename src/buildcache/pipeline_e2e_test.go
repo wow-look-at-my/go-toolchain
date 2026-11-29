@@ -57,6 +57,12 @@ func TestPipelineIsTheOnlyStoreClient(t *testing.T) {
 	assert.Positive(t, requests, "the run never reached the store:\n%s", output.String())
 	assert.Equal(t, 1, clients, "processes that reached the store themselves:\n%s", output.String())
 	assert.Contains(t, output.String(), "cache: serving the build cache as", "the pipeline did not own the cache")
+
+	// The pipeline labels every request with the compiler it links.
+	labels := srv.toolchainLabels()
+	require.Len(t, labels, 1, "toolchain labels of a single run: %q", labels)
+	assert.Regexp(t, `^go\S+ compile=\S+$`, labels[0], "the label names no compiler:\n%s", output.String())
+	assert.NotRegexp(t, `\.r\d+ compile=`, labels[0], "the label kept a publish stamp")
 }
 
 // writeFixtureModule writes a module whose run vets, tests and builds a

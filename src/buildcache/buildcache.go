@@ -59,7 +59,7 @@ func Open() error {
 
 	cacheclient.SetLogger(noticeLogger{})
 	cfg.Target = runtime.GOOS + "/" + runtime.GOARCH
-	cfg.Version = runtime.Version()
+	cfg.Version = toolchainLabel()
 	cfg.Module = gomod.ReadModulePath(".")
 	cfg.IndexDir = dir
 	store, err := cacheclient.NewWebBackend(cfg)

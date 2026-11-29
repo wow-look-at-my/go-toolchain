@@ -115,6 +115,19 @@ func TestWatchdogDumpsStacksOfAHungChild(t *testing.T) {
 	outW.Close()
 	errW.Close()
 
+	// The dump holds every goroutine of this test binary, which can be more than a pipe holds.
+	var gotErr bytes.Buffer
+	errDrained := make(chan struct{})
+	go func() {
+		defer close(errDrained)
+		io.Copy(&gotErr, errR)
+	}()
+	outDrained := make(chan struct{})
+	go func() {
+		defer close(outDrained)
+		io.Copy(io.Discard, outR)
+	}()
+
 	savedDumpAfter := stallDumpAfter
 	stallDumpAfter = time.Second
 	t.Cleanup(func() { stallDumpAfter = savedDumpAfter })
@@ -128,15 +141,15 @@ func TestWatchdogDumpsStacksOfAHungChild(t *testing.T) {
 	}
 	wd.stop()
 
+	// The restore closes the last write end of each pipe, which ends each drain.
 	unix.Dup2(savedStdoutFd, 1)
 	unix.Dup2(savedStderrFd, 2)
 	os.Stdout = savedStdout
 	os.Stderr = savedStderr
 
-	var gotErr bytes.Buffer
-	io.Copy(io.Discard, outR)
+	<-outDrained
 	outR.Close()
-	io.Copy(&gotErr, errR)
+	<-errDrained
 	errR.Close()
 
 	require.Contains(t, gotErr.String(), "dumping goroutines of go-toolchain", "no stack dump after a long stall")
