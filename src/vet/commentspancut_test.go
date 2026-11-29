@@ -119,6 +119,46 @@ func TestCommentCutKeepsADirective(t *testing.T) {
 	assert.Contains(t, got, "\n//go:noinline\nfunc f() {}")
 }
 
+// The whole vet run repairs the comment and spends no warning on it, in a
+// file with uncommitted changes too.
+func TestVetCutsAnOverlongCommentAndWarnsNothing(t *testing.T) {
+	t.Serial()
+	logger.ResetWarnCount()
+	t.Cleanup(logger.ResetWarnCount)
+	dir := t.TempDir()
+	const code = `package main
+
+func main() {
+	// The loop reads each value from the input. It adds
+	// the value to the total. It then checks the total against the
+	// limit that the caller set, and stops the loop when it is over it.
+	run()
+}
+
+func run() {}
+`
+	path := filepath.Join(dir, "main.go")
+	require.NoError(t, os.WriteFile(path, []byte("package main\n\nfunc main() { run() }\n\nfunc run() {}\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module testmod\n\ngo 1.21\n"), 0o644))
+	t.Chdir(dir)
+	initGitRepo(t, dir)
+	require.NoError(t, os.WriteFile(path, []byte(code), 0o644))
+
+	changed, err := vetSemantic("./...", NewEditor(true), nil)
+	require.NoError(t, err)
+	assert.True(t, changed)
+
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	_, hits, err := parseCommentSpanHits(path, got)
+	require.NoError(t, err)
+	assert.Empty(t, hits, "the comment fits its code after the run:\n%s", got)
+	assert.Contains(t, string(got), "// The loop reads each value from the input.")
+	for _, w := range logger.EmittedWarnings() {
+		assert.NotContains(t, w.Message, "comment is longer than the code")
+	}
+}
+
 func TestCommentCutWarnsWhereTheEditorDoesNotWrite(t *testing.T) {
 	const src = `package p
 
