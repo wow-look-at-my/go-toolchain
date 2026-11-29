@@ -71,16 +71,45 @@ func TestCommentCutTruncatesWhatNoSentenceCutFits(t *testing.T) {
 	long := strings.Repeat("word ", 80)
 	src := "package p\n\nfunc f() {\n\t// " + long + "\n\tx := 1\n\t_ = x\n}\n"
 	got := applyCut(t, src)
-	assert.Contains(t, got, "\t// word word")
+	assert.Contains(t, got, "word word")
 	assert.Contains(t, got, "\tx := 1")
 }
 
+// truncateFixture answers the fixture's first overlong comment as truncatedComment writes it.
+func truncateFixture(t *testing.T, src string) string {
+	t.Helper()
+	fset, hits, err := parseCommentSpanHits("fixture.go", []byte(src))
+	require.NoError(t, err)
+	require.NotEmpty(t, hits)
+	got, ok := truncatedComment([]byte(src), fset.Position(hits[0].group.Pos()).Offset, hits[0])
+	require.True(t, ok)
+	return got
+}
+
+func TestTruncatedCommentIsOneLineInsideTheBudget(t *testing.T) {
+	src := "package p\n\nfunc f() {\n\t// " + strings.Repeat("One two. ", 40) + "\n\t// more, here\n\tx := 1\n\t_ = x\n}\n"
+	got := truncateFixture(t, src)
+	assert.NotContains(t, got, "\n")
+	assert.True(t, strings.HasPrefix(got, "// One two. One two."), got)
+	assert.True(t, strings.HasSuffix(got, "."), got)
+	_, chars := commentSpanMeasure(got)
+	assert.LessOrEqual(t, chars, commentSpanCharFloor)
+}
+
+func TestTruncatedCommentKeepsBlockMarkersAndDirectives(t *testing.T) {
+	block := truncateFixture(t, "package p\n\n/*\n * "+strings.Repeat("One two. ", 40)+"\n */\nvar x = 1\n")
+	assert.True(t, strings.HasPrefix(block, "/* One two."), block)
+	assert.True(t, strings.HasSuffix(block, " */"), block)
+
+	line := truncateFixture(t, "package p\n\n// "+strings.Repeat("One two. ", 40)+"\n//\n//go:noinline\nfunc f() {}\n")
+	assert.True(t, strings.HasSuffix(line, "\n//go:noinline"), line)
+}
 func TestCommentCutTruncatesABlockComment(t *testing.T) {
 	long := strings.Repeat("word ", 80)
 	src := "package p\n\n/*\n * " + long + "\n * " + long + "\n */\nvar x = 1\n"
 	got := applyCut(t, src)
-	assert.Contains(t, got, "/* word word")
-	assert.Contains(t, got, " */\nvar x = 1")
+	assert.Contains(t, got, "word word")
+	assert.Contains(t, got, "*/\nvar x = 1")
 }
 
 func TestCommentCutKeepsADirective(t *testing.T) {

@@ -209,16 +209,21 @@ func TestCommentSpanWarnsOncePerSite(t *testing.T) {
 		},
 	}
 
-	for range 4 {
-		_, err = runCommentSpan(pass)
+	run := func() {
+		result, err := runCommentSpan(pass)
 		require.NoError(t, err)
+		for _, cuts := range result.([]*CommentCuts) {
+			cuts.Warn()
+		}
+	}
+	for range 4 {
+		run()
 	}
 	require.EqualValues(t, 1, logger.TotalWarnCount())
 
 	// A later vet run reports the site again.
 	resetCommentSpanWarnings()
-	_, err = runCommentSpan(pass)
-	require.NoError(t, err)
+	run()
 	require.EqualValues(t, 2, logger.TotalWarnCount())
 }
 
