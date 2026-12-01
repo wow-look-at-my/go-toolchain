@@ -1,6 +1,6 @@
-# The comment scan: a number in a comment
+# The comment scan: slopfix's fix over the tree
 
-`src/cmd/commentscanphase.go` reports any number written in a comment, in digits or in words. The remedy it names is always the same: describe what the code does and let the reader count.
+`src/cmd/commentscanphase.go` runs slopfix's own fix over the tree. The rule this page explains in depth is a number written in a comment, in digits or in words. The remedy is always the same: describe what the code does and let the reader count.
 
 A number in a comment is a count of what exists on the day it was written. The edit that adds an item does not update it. So the comment quietly goes false, and the alternative. Naming the thing instead survives both.
 
@@ -24,15 +24,15 @@ It answers for every language. `commentfix` reads a comment by its delimiters ra
 
 ## Where it runs, and when
 
-The phase is `src/cmd/commentscanphase.go`. It is a start and a join around `commentfix.FixTree`. Nothing about comments is decided here.
+The phase is `src/cmd/commentscanphase.go`. It is a start and a join around `slopfix.FixTreeWith`, the call behind `slopfix fix` on a directory. It runs every slopfix rule and every repair. Nothing about prose is decided here, and no rule or repair is copied here.
 
 It starts only once `findGoModules` answered. A repair is a write. A run begun in a directory that is not a module has no business rewriting whatever prose it finds there. A tree carrying `dats/` suites and no `go.mod` therefore gets no sweep at all.
 
 It runs on its own goroutine, beside the dependency resolution, `go mod tidy` and `go generate`. Each repaired file is renamed into place, so a reader beside the sweep sees a whole file either way. The test phase joins the sweep before vet, which rewrites the same files. The up-to-date path joins it before the build.
 
-Inside git it writes only the files the branch changed since its merge base with the default branch, including uncommitted and untracked ones. It writes nothing while a merge, rebase, cherry-pick or revert waits for the user, or when no merge base resolves, and prints why. Each file it writes prints as a diff under its rule, and a rewrite slopfix's guard threw away prints as a warning with its line.
+It writes every file of the walk that a repair changes, whether the branch changed the file or not. In a fork it writes only the lines the fork wrote. The report names each file it wrote and quotes each sentence a repair cut.
 
-A finding it cannot repair is a defect in slopfix rather than a message for the author. The repair covers every number the rule reports. So the phase warns only when the rule and its repair came apart.
+What slopfix's own check still reports after the repair is a `WarnFile` warning. A slopfix rule reports only what its repair rewrites, so such a warning is a defect to fix in slopfix.
 
 ## What is scanned
 
@@ -63,11 +63,11 @@ A token holding `://` is a URL and is skipped whole. So citing an issue by its f
 
 ## A file with no header
 
-slopfix's `comments/header` rule reports a source file that opens on code although one of its comments has a first sentence. That sentence can say what the file is. It skips a test file and a generated file. The phase gets these findings from `commentfix.FixTree` in `TreeResult.Headers`.
+slopfix's `comments/header` rule reports a source file that opens on code although one of its comments has a first sentence. That sentence can say what the file is. It skips a test file and a generated file. The sweep writes the header, the same way it repairs a number.
 
-In a file the branch changed, the sweep writes the header, the same way it repairs a number there. The diff prints under `comments/header`.
+## A comment longer than its code
 
-Every other file of the walk is read and not written. Each one that still has no header is a `WarnFile` warning that names the file and says that `slopfix fix <file>` writes the header. These warnings count toward the budget for the whole tree, not only for the branch. In a fork, only a file whose first code line the fork wrote is reported.
+slopfix's `comments/length` rule weighs a comment against the code beneath it, and its repair cuts the comment from the end. The sweep runs that repair. go-toolchain holds no copy of the measure or of the cut.
 
 ## Scope
 

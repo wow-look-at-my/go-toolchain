@@ -215,3 +215,7 @@ The remedy is the standard library. So it costs a consumer no dependency. The se
 ## commentnumbers: moved out of vet
 
 The comment-number rule is not an analyzer. It reads a syntax tree of its own rather than a type-checked package, so it covers every language and runs beside the dependency work. See [COMMENT-SCAN.md](COMMENT-SCAN.md).
+
+## commentspan: moved out of vet
+
+The comment-length rule is slopfix's `comments/length`. The comment scan runs slopfix's own repair of it. See [COMMENT-SCAN.md](COMMENT-SCAN.md).

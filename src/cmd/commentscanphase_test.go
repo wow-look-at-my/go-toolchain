@@ -3,6 +3,7 @@ package cmd
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -30,7 +31,7 @@ func TestTheSweepRepairsTheTreeAndReportsIt(t *testing.T) {
 
 	scan := startCommentScan(dir)
 	<-scan.done
-	require.Len(t, scan.result.Repaired, 1)
+	require.Contains(t, scan.result.Repaired, filepath.Join(dir, "a.go"))
 	assert.Empty(t, scan.result.Findings, "slopfix repairs every finding it reports")
 
 	src, err := os.ReadFile(filepath.Join(dir, "a.go"))
@@ -39,8 +40,32 @@ func TestTheSweepRepairsTheTreeAndReportsIt(t *testing.T) {
 	assert.Contains(t, string(src), "func f() {}", "the repair stays inside the comment")
 }
 
-// A file with no header spends one counted warning, although the branch did not change it.
-func TestAFileWithNoHeaderSpendsOneWarning(t *testing.T) {
+// A comment longer than its code is cut by slopfix's own repair, and the run
+// leaves no finding for it.
+func TestTheSweepCutsAnOverlongComment(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "go.mod", "module x\n")
+	const long = "\t// The loop reads each value from the input. It adds the value\n" +
+		"\t// to the total. It then checks the total against the limit that\n" +
+		"\t// the caller set, and it stops when the total is over.\n"
+	write(t, dir, "a.go", "// Package p holds f.\npackage p\n\nfunc f() {\n"+long+"\ttotal := 0\n\t_ = total\n}\n")
+
+	scan := startCommentScan(dir)
+	<-scan.done
+	require.Contains(t, scan.result.Repaired, filepath.Join(dir, "a.go"))
+	for _, finding := range scan.result.Findings {
+		assert.NotEqual(t, "comments/length", finding.ID, "%s", finding.Finding)
+	}
+
+	src, err := os.ReadFile(filepath.Join(dir, "a.go"))
+	require.NoError(t, err)
+	assert.Contains(t, string(src), "// The loop reads each value from the input.")
+	assert.NotContains(t, string(src), "the caller set")
+	assert.Contains(t, string(src), "\ttotal := 0\n")
+}
+
+// A file with no header gets one and spends no warning, although the branch did not change it.
+func TestAFileWithNoHeaderGetsOne(t *testing.T) {
 	t.Serial()
 	logger.ResetWarnCount()
 	defer logger.ResetWarnCount()
@@ -55,14 +80,18 @@ func TestAFileWithNoHeaderSpendsOneWarning(t *testing.T) {
 	<-scan.done
 	scan.report()
 
-	assert.Equal(t, int64(1), logger.WarnCount())
-	warnings := logger.EmittedWarnings()
-	require.Len(t, warnings, 1)
-	assert.Contains(t, warnings[0].Message, "a.go:1: comments/header")
-	assert.Contains(t, warnings[0].Message, "`slopfix fix a.go` writes the header")
+	for _, w := range logger.EmittedWarnings() {
+		assert.NotContains(t, w.Message, "comments/header")
+	}
 	src, err := os.ReadFile(filepath.Join(dir, "a.go"))
 	require.NoError(t, err)
-	assert.Equal(t, "package p\n\n// Load reads the settings.\nfunc Load() {}\n", string(src), "the sweep writes only what the branch changed")
+	assert.True(t, strings.HasPrefix(string(src), "//"), "the file opens on a header:\n%s", src)
+	assert.Contains(t, string(src), "package p\n\n// Load reads the settings.\nfunc Load() {}\n")
+
+	// A second run finds nothing left to write in the file.
+	again := startCommentScan(dir)
+	<-again.done
+	assert.NotContains(t, again.result.Repaired, filepath.Join(dir, "a.go"))
 }
 
 // The join is what the build waits on, and a run that started no sweep must
