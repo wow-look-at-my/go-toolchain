@@ -84,6 +84,7 @@ The action fetches secrets, configures the Go proxy and private repo access, and
 | `cosmo-platforms`   | string   | `linux/amd64,darwin/arm64,windows/amd64` | Platforms the one fat APE covers. `all` covers everything the fork can emit |
 | `cgo`               | string   | `false`    | Enable cgo: the fat APE's C compiles with cosmocc, which the action installs |
 | `autorelease_args`  | string   | `''`       | Extra publish options as `key=value` pairs. Unknown keys fail the build |
+| `service-args`      | string   | `''`       | Arguments the service starts the binary with, one on each line. Use with `create_service=true` |
 | `allow-source-build` | string  | `false`    | Build go-toolchain from source when the buildhost binary is unavailable, instead of failing fast |
 | `timeout`           | string   | `10`       | Timeout in minutes for the go-toolchain build step       |
 | `codeql`            | string   | `true`     | Run CodeQL `security-and-quality` analysis around the build |
