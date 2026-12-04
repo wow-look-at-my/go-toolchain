@@ -77,6 +77,16 @@ inputs:
       nothing.
     required: false
     default: ''
+  service-args:
+    description: >-
+      The arguments the service starts the published binary with, one on
+      each line (e.g. 'serve'). Forwarded to the buildhost publish as
+      service_args, so the systemd unit of the deb and the `service do`
+      block of the brew formula run the binary with them. Use it with
+      create_service=true in autorelease_args. Empty (the default) forwards
+      nothing.
+    required: false
+    default: ''
   allow-source-build:
     description: 'Allow building go-toolchain from source when the buildhost binary is unavailable. When false (default), the build fails fast instead of silently falling back to a source build.'
     required: false
@@ -389,3 +399,4 @@ runs:
         create_service: ${{ steps.autorelease_args.outputs.create_service }}
         apt_depends: ${{ inputs.apt-depends }}
         depends: ${{ inputs.depends }}
+        service_args: ${{ inputs.service-args }}
