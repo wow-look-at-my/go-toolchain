@@ -181,6 +181,8 @@ So the publish stays byte-identical.
 
 **`service-args` gives the arguments of the service.** Each line is one argument, such as `serve`. buildhost puts them after the binary. That binary is in the systemd unit of the deb and in the `service do` block of the brew formula. Use it with `create_service=true` in `autorelease_args`. An empty input sends nothing.
 
+**`install-args` and `remove-args` run the binary as root.** Each line is one argument. The Debian package that buildhost makes runs the binary with `install-args` when it is installed, and with `remove-args` when it is removed. A Homebrew install has no root and runs neither. An empty input sends nothing.
+
 **The grants are read only where a publish happens.** A missing grant otherwise surfaces at the end of the publish. The error there is `Resource not accessible by integration`. A build that publishes nothing needs none of the three. It reads the running workflow file and resolves the scope the way GitHub does.
 
 The job's own `permissions:` block, then the workflow-level block when the job declares none. A missing grant fails the step that reads it. And the error names the grant and the block it came from.

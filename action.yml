@@ -87,6 +87,22 @@ inputs:
       nothing.
     required: false
     default: ''
+  install-args:
+    description: >-
+      The arguments the Debian package runs the published binary with, as
+      root, when it is installed. One on each line. Forwarded to the
+      buildhost publish as install_args. Empty (the default) forwards
+      nothing.
+    required: false
+    default: ''
+  remove-args:
+    description: >-
+      The arguments the Debian package runs the published binary with, as
+      root, when it is removed. One on each line. Forwarded to the
+      buildhost publish as remove_args. Empty (the default) forwards
+      nothing.
+    required: false
+    default: ''
   allow-source-build:
     description: 'Allow building go-toolchain from source when the buildhost binary is unavailable. When false (default), the build fails fast instead of silently falling back to a source build.'
     required: false
@@ -400,3 +416,5 @@ runs:
         apt_depends: ${{ inputs.apt-depends }}
         depends: ${{ inputs.depends }}
         service_args: ${{ inputs.service-args }}
+        install_args: ${{ inputs.install-args }}
+        remove_args: ${{ inputs.remove-args }}
