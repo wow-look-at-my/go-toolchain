@@ -85,6 +85,8 @@ The action fetches secrets, configures the Go proxy and private repo access, and
 | `cgo`               | string   | `false`    | Enable cgo: the fat APE's C compiles with cosmocc, which the action installs |
 | `autorelease_args`  | string   | `''`       | Extra publish options as `key=value` pairs. Unknown keys fail the build |
 | `service-args`      | string   | `''`       | Arguments the service starts the binary with, one on each line. Use with `create_service=true` |
+| `install-args`      | string   | `''`       | Arguments the Debian package runs the binary with, as root, at install. One on each line |
+| `remove-args`       | string   | `''`       | Arguments the Debian package runs the binary with, as root, at removal. One on each line |
 | `allow-source-build` | string  | `false`    | Build go-toolchain from source when the buildhost binary is unavailable, instead of failing fast |
 | `timeout`           | string   | `10`       | Timeout in minutes for the go-toolchain build step       |
 | `codeql`            | string   | `true`     | Run CodeQL `security-and-quality` analysis around the build |
