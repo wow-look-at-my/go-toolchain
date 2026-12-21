@@ -365,7 +365,7 @@ func runWithRunnerOnce(r runner.CommandRunner, isRetry bool, sd *summary.Summary
 	if err := checkOrgPins(moduleRoot()); err != nil {
 		return err
 	}
-	if err := markForkModule(moduleRoot()); err != nil {
+	if err := markBuiltModule(); err != nil {
 		return err
 	}
 	if err := checkSubmodulesForward(r, moduleRoot()); err != nil {
