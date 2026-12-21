@@ -102,3 +102,5 @@ replace dario.cat/mergo v1.0.0 => github.com/imdario/mergo v1.0.0
 // default as a syntax error and cannot decode the fork's export data, so both
 // the export-data path and the source fallback die on every package.
 replace golang.org/x/tools => github.com/wow-look-at-my/gosmopolitan_tools v0.0.0
+
+godebug requires-go-toolchain=1 // upstream go cannot build this module: run go-toolchain
