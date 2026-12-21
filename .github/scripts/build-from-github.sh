@@ -9,11 +9,27 @@ out=$4
 shift 4
 
 work=$(mktemp -d "${RUNNER_TEMP:-/tmp}/build-from-github.XXXXXX")
+clone=(git clone --quiet --depth 1)
 if [[ -n "$ref" ]]; then
-	git clone --quiet --depth 1 --branch "$ref" "$repo" "$work"
-else
-	git clone --quiet --depth 1 "$repo" "$work"
+	clone+=(--branch "$ref")
 fi
+# A clone that fails is tried again at a fixed interval, with no limit. Only a ref the repository does not have
+# ends it.
+retry=${BUILD_FROM_GITHUB_RETRY:-15}
+while ! "${clone[@]}" "$repo" "$work"; do
+	if [[ -n "$ref" ]]; then
+		found=0
+		git ls-remote --exit-code --quiet "$repo" "$ref" > /dev/null || found=$?
+		if [[ "$found" -eq 2 ]]; then
+			echo "build-from-github: $repo has no ref $ref" >&2
+			exit 1
+		fi
+	fi
+	echo "build-from-github: the clone of $repo failed. The next try is in $retry seconds." >&2
+	rm -rf "$work"
+	mkdir -p "$work"
+	sleep "$retry"
+done
 mkdir -p "$out"
 
 # The jq program maps each module path to its GitHub path, and drops a path it cannot map.
