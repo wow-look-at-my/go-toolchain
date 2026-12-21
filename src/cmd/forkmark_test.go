@@ -21,7 +21,7 @@ func TestMarkForkModuleAddsTheLineUpstreamGoRefuses(t *testing.T) {
 
 	data, err := os.ReadFile(filepath.Join(root, "go.mod"))
 	require.NoError(t, err)
-	assert.Equal(t, "module example.com/m\n\ngo 1.27\n\n"+forkMarkLine+"\nrequire github.com/pierrec/lz4/v4 v4.1.27\n", string(data))
+	assert.Equal(t, "module example.com/m\n\ngo 1.27\n\nrequire github.com/pierrec/lz4/v4 v4.1.27\n\n"+forkMarkLine, string(data))
 }
 
 func TestMarkForkModuleLeavesAMarkedFileAsItIs(t *testing.T) {
