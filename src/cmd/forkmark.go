@@ -9,6 +9,7 @@ import (
 
 	"golang.org/x/mod/modfile"
 
+	"github.com/wow-look-at-my/go-toolchain/src/gomod"
 	"github.com/wow-look-at-my/go-toolchain/src/logger"
 )
 
@@ -20,10 +21,11 @@ const forkMarkNote = "// upstream go cannot build this module: run go-toolchain"
 
 // markBuiltModule marks the module this run builds.
 func markBuiltModule() error {
-	if ownModule() {
+	root := moduleRoot()
+	if gomod.ReadModulePath(root) == ownModulePath {
 		return nil
 	}
-	return markForkModule(moduleRoot())
+	return markForkModule(root)
 }
 
 // markForkModule writes the fork mark into the go.mod under root when it is

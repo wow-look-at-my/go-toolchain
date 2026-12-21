@@ -63,6 +63,14 @@ func TestMarkForkModuleKeepsTheOtherGodebugLines(t *testing.T) {
 	assert.Contains(t, string(data), "requires-go-toolchain=1")
 }
 
+func TestMarkBuiltModuleLeavesThisPipelinesOwnGoModPlain(t *testing.T) {
+	require.NoError(t, markBuiltModule())
+
+	data, err := os.ReadFile(findGoMod())
+	require.NoError(t, err)
+	assert.NotContains(t, string(data), forkMarkKey, "the release that starts this build must load this go.mod")
+}
+
 func TestMarkForkModuleWithNoGoModDoesNothing(t *testing.T) {
 	require.NoError(t, markForkModule(t.TempDir()))
 }
