@@ -9,10 +9,12 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 
 	dats "github.com/wow-look-at-my/dats"
 	datsrunner "github.com/wow-look-at-my/dats/runner"
@@ -207,7 +209,12 @@ func runDatsPhase(quiet bool, artifacts []datsArtifact) error {
 		out = &noteFirstWrite{w: out, note: st.noteOutput}
 	}
 
-	res, err := datsRunFunc(context.Background(), dats.Options{
+	// The action's time limit ends this process with SIGTERM.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	context.AfterFunc(ctx, stop)
+
+	res, err := datsRunFunc(ctx, dats.Options{
 		Paths: []string{datsSuiteDir},
 		// A staged APE extracts its loader under TMPDIR instead of rewriting itself, so concurrent copies do not race.
 		Jobs:   runtime.NumCPU(),
@@ -223,6 +230,9 @@ func runDatsPhase(quiet bool, artifacts []datsArtifact) error {
 	})
 	if err != nil {
 		return fail(err)
+	}
+	if ctx.Err() != nil {
+		return fail(errors.New("a signal or the time limit stopped the run, and each test that was not over failed"))
 	}
 	if !res.Ok() {
 		// dats already printed which tests failed and why; this line fails the build.

@@ -30,6 +30,10 @@ Neither a module nor suites is still an error. And the message names both halves
 
 Unit tests covers the positive case (`TestRunDatsOnly*`), not by `dats/cli.dats`. Asserting it from a suite means go-toolchain starting dats inside a command dats is already sandboxing. The suite covers the error message instead — and has to clear the agent markers to do.
 
+## A run that is cut off
+
+dats prints its report at the end of the run. The time limit of the action ends the process with SIGTERM before that. The phase passes the signal on: dats kills the commands that still run, marks their tests as failed and prints the report. So the log names a test that hangs. A second signal ends the process at once.
+
 ## Staging the built binaries
 
 `stageDatsArtifacts` copies the built binaries into `build/.dats-stage/` — INSIDE the module root, and handed to suites as an absolute path in `GO_TOOLCHAIN_DATS_BUILD_DIR`.

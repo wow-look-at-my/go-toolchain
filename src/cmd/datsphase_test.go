@@ -8,7 +8,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -322,6 +324,42 @@ func TestRunDatsPhaseOutputTerminatesTheStepLine(t *testing.T) {
 // with a CLI worth testing had to fetch a standalone. Dats and wire their own
 // CI step -- duplicating what this binary already links in, at a version free
 // to drift from it.
+// The action ends a run past its time limit with SIGTERM. The log then has to name the test that hangs.
+func TestRunDatsPhaseNamesTheTestASignalCutOff(t *testing.T) {
+	t.Serial()
+	dir := chdirWithSuite(t)
+	started := filepath.Join(dir, "started")
+	suite := "tests:\n\t- desc: waits for what never comes\n\t  cmd: echo said-before-the-hang; touch '" + started + "'; sleep 300\n"
+	require.NoError(t, os.RemoveAll(filepath.Join(dir, datsSuiteDir)))
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, datsSuiteDir), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, datsSuiteDir, "hang.dats"), []byte(suite), 0o644))
+
+	var log bytes.Buffer
+	old := datsRunFunc
+	datsRunFunc = func(ctx context.Context, opts dats.Options) (*dats.Result, error) {
+		opts.Output = &log
+		opts.Sandbox = dats.Sandbox{Mode: datsrunner.SandboxNone}
+		return old(ctx, opts)
+	}
+	t.Cleanup(func() { datsRunFunc = old })
+
+	ended := make(chan error, 1)
+	go func() { ended <- runDatsPhase(false, nil) }()
+	require.Eventually(t, func() bool { _, err := os.Stat(started); return err == nil }, 30*time.Second, 10*time.Millisecond)
+	self, err := os.FindProcess(os.Getpid())
+	require.NoError(t, err)
+	require.NoError(t, self.Signal(syscall.SIGTERM))
+
+	select {
+	case err := <-ended:
+		assert.ErrorContains(t, err, "a signal or the time limit stopped the run")
+	case <-time.After(30 * time.Second):
+		t.Fatal("the signal did not end the suites")
+	}
+	assert.Contains(t, log.String(), "not ok 1 - waits for what never comes")
+	assert.Contains(t, log.String(), "said-before-the-hang", "the output of the test up to the signal")
+}
+
 func TestRunDatsOnlyRunsSuitesWithoutAModule(t *testing.T) {
 	t.Serial()
 	dir := chdirWithSuite(t)
