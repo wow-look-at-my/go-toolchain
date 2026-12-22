@@ -9,7 +9,6 @@ import (
 
 	"golang.org/x/mod/modfile"
 
-	"github.com/wow-look-at-my/go-toolchain/src/gomod"
 	"github.com/wow-look-at-my/go-toolchain/src/logger"
 )
 
@@ -18,15 +17,6 @@ const forkMarkKey = "requires-go-toolchain"
 
 // forkMarkNote is the comment on the marked line, for the reader that an upstream go error sends to it.
 const forkMarkNote = "// upstream go cannot build this module: run go-toolchain"
-
-// markBuiltModule marks the module this run builds.
-func markBuiltModule() error {
-	root := moduleRoot()
-	if gomod.ReadModulePath(root) == ownModulePath {
-		return nil
-	}
-	return markForkModule(root)
-}
 
 // markForkModule writes the fork mark into the go.mod under root when it is
 // not there, and says so.

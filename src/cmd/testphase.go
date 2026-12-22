@@ -37,7 +37,7 @@ func RunTestsWithCoverage(r runner.CommandRunner, quiet bool) (bool, *gotest.Tes
 	if err := checkOrgPins(moduleRoot()); err != nil {
 		return false, nil, err
 	}
-	if err := markBuiltModule(); err != nil {
+	if err := markForkModule(moduleRoot()); err != nil {
 		return false, nil, err
 	}
 	if err := checkSubmodulesForward(r, moduleRoot()); err != nil {
