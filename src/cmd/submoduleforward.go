@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 
@@ -164,7 +165,22 @@ func baseGitlinks(r runner.CommandRunner, top, origin, commit string, auth []str
 	return gitlinks(r, scratch, commit)
 }
 
-// requireDescendant fails unless commit descends from base in the repository at url.
+// carriesTree reports whether a commit in the history of commit holds exactly the files of base.
+// A squash merge gives a pull request's files a new commit, so only the tree still matches.
+func carriesTree(r runner.CommandRunner, dir, base, commit string) (bool, error) {
+	want, err := trustedGit(r, "-C", dir, "log", "-1", "--format=%T", base)
+	if err != nil {
+		return false, err
+	}
+	trees, err := trustedGit(r, "-C", dir, "log", "--format=%T", commit)
+	if err != nil {
+		return false, err
+	}
+	return slices.Contains(strings.Fields(string(trees)), strings.TrimSpace(string(want))), nil
+}
+
+// requireDescendant fails unless commit descends from base in the repository at url, or
+// carries the files of base through a squash merge.
 func requireDescendant(r runner.CommandRunner, url, base, commit string, auth []string) error {
 	scratch, err := scratchRepo(r, url, "tree:0")
 	if err != nil {
@@ -179,6 +195,13 @@ func requireDescendant(r runner.CommandRunner, url, base, commit string, auth []
 	}
 	if _, err := trustedGit(r, "-C", scratch, "merge-base", "--is-ancestor", commit, base); err == nil {
 		return fmt.Errorf("%s is older than %s, the pin on the default branch", commit, base)
+	}
+	carried, err := carriesTree(r, scratch, base, commit)
+	if err != nil {
+		return fmt.Errorf("read the history of %s: %w", commit, err)
+	}
+	if carried {
+		return nil
 	}
 	return fmt.Errorf("%s does not descend from %s, the pin on the default branch", commit, base)
 }
