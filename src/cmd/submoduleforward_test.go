@@ -33,6 +33,8 @@ type pinFixture struct {
 	super, work      string
 	old, mid, latest string
 	side             string
+
+	squash, afterSquash string
 }
 
 func newPinFixture(t *testing.T) pinFixture {
@@ -44,7 +46,9 @@ func newPinFixture(t *testing.T) pinFixture {
 	sub := filepath.Join(root, "sub")
 	pinGit(t, root, "init", "--quiet", "-b", "master", sub)
 	commit := func(msg string) string {
-		pinGit(t, sub, "commit", "--quiet", "--allow-empty", "-m", msg)
+		require.NoError(t, os.WriteFile(filepath.Join(sub, msg), []byte(msg), 0o644))
+		pinGit(t, sub, "add", msg)
+		pinGit(t, sub, "commit", "--quiet", "-m", msg)
 		return pinGit(t, sub, "rev-parse", "HEAD")
 	}
 	f.old = commit("old")
@@ -52,7 +56,13 @@ func newPinFixture(t *testing.T) pinFixture {
 	f.latest = commit("latest")
 	pinGit(t, sub, "checkout", "--quiet", "-b", "side", f.old)
 	f.side = commit("side")
-	pinGit(t, sub, "push", "--quiet", subRemote, "master", "side")
+	// The squash holds the files of mid in one commit that does not descend from it.
+	pinGit(t, sub, "checkout", "--quiet", "-b", "squashed", f.old)
+	pinGit(t, sub, "merge", "--quiet", "--squash", f.mid)
+	pinGit(t, sub, "commit", "--quiet", "-m", "squash of mid")
+	f.squash = pinGit(t, sub, "rev-parse", "HEAD")
+	f.afterSquash = commit("after")
+	pinGit(t, sub, "push", "--quiet", subRemote, "master", "side", "squashed")
 
 	f.super = filepath.Join(root, "super.git")
 	pinGit(t, root, "init", "--quiet", "--bare", "-b", "master", f.super)
@@ -80,6 +90,12 @@ func (f pinFixture) branchPinning(t *testing.T, commit string) string {
 func TestSubmodulePinMayMoveForward(t *testing.T) {
 	f := newPinFixture(t)
 	assert.NoError(t, checkSubmodulesForwardIn(runner.New(), f.branchPinning(t, f.latest)))
+}
+
+func TestSubmodulePinMayMoveForwardPastASquashMerge(t *testing.T) {
+	f := newPinFixture(t)
+	assert.NoError(t, checkSubmodulesForwardIn(runner.New(), f.branchPinning(t, f.squash)))
+	assert.NoError(t, checkSubmodulesForwardIn(runner.New(), f.branchPinning(t, f.afterSquash)))
 }
 
 func TestSubmodulePinMayStay(t *testing.T) {
