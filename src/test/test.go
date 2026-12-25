@@ -289,7 +289,7 @@ func runTestsOnce(r runner.CommandRunner, verbose bool, coverFile string, onOutp
 	// Tee stderr to console and a buffer, for progress and error reporting.
 	var stderrBuf bytes.Buffer
 	stderrTee := io.MultiWriter(&stderrBuf, os.Stderr)
-	cmd := runner.Cmd("go", args...).WithStderrWriter(stderrTee)
+	cmd := runner.GoTest(args...).WithStderrWriter(stderrTee)
 	for _, name := range perRunEnv {
 		cmd = cmd.WithEnv(name, "")
 	}
