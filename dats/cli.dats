@@ -236,15 +236,16 @@ tests:
 
 	# Under the name go the binary accepts the fork mark, so it has to refuse
 	# go test there itself. The copy stands in for the link: NT has no symlink.
+	# The logger writes an error to stdout in CI and to stderr elsewhere.
 	- desc: go test is refused in a module with the fork mark
-	  cmd: 'mkdir -p {outputs.mod}; cd {outputs.mod}; cp {shared.gt.exe} ./go.exe; printf "module example.com/m\n\ngo 1.27\n\ngodebug requires-go-toolchain=1\n" > go.mod; env -u GO_TOOLCHAIN_PIPELINE_TEST ./go.exe test ./...'
+	  cmd: 'mkdir -p {outputs.mod}; cd {outputs.mod}; cp {shared.gt.exe} ./go.exe; printf "module example.com/m\n\ngo 1.27\n\ngodebug requires-go-toolchain=1\n" > go.mod; env -u GO_TOOLCHAIN_PIPELINE_TEST ./go.exe test ./... 2>&1'
 	  exit: 1
 	  timeout: 60s
 	  inputs:
 		env:
 			GO_TOOLCHAIN_BUILDHOST_URL: "http://127.0.0.1:1"
 	  outputs:
-		stderr:
+		stdout:
 			- "go test does not run in a module that go-toolchain builds"
 
 	# The pipeline that built this binary put the fork checkout at its branch
