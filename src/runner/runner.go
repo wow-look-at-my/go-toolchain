@@ -69,7 +69,7 @@ func Cmd(name string, args ...string) *Config {
 	return &Config{Name: name, Args: args}
 }
 
-// PipelineTestEnv tells the linked go command that the pipeline started this go test.
+// PipelineTestEnv tells the go command that the pipeline started this go test.
 const PipelineTestEnv = "GO_TOOLCHAIN_PIPELINE_TEST"
 
 // GoTest creates the Config of a go test the pipeline starts. The earliest of
