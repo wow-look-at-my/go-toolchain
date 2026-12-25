@@ -211,24 +211,10 @@ func TestFoo(t *testing.T) {
 	assert.NotContains(t, string(gomod), "wow-look-at-my/testify")
 }
 
-// TestSyncVendorIfPresent_NoVendor is a no-op when there is no vendor tree.
-func TestSyncVendorIfPresent_NoVendor(t *testing.T) {
-	t.Serial()
-	dir := t.TempDir()
-	t.Chdir(dir)
-
-	assert.NoError(t, syncVendorIfPresent())
-}
-
-// TestFixTestifyImports_VendorConsistency builds a vendored module on the
-// fork, runs the rewriter, and verifies the result is a consistent vendor
-// tree on upstream testify. Vendor/modules.txt no longer references the fork,
-// and `go build -mod=vendor ./...` and `go vet -mod=vendor ./...` succeed.
-// This is the regression guard for the "inconsistent vendoring" failure the
-// fork-direction rewrite produced. Both testify modules resolve to local
-// stubs via replace directives so the test is hermetic and fast (no network,
-// which the per-package test timeout cannot afford).
-func TestFixTestifyImports_VendorConsistency(t *testing.T) {
+// TestFixTestifyImports_MigratedModuleBuilds puts a module on the fork, runs the
+// rewriter, and builds and vets the result on upstream testify. Local stubs
+// stand in for both modules, so the test asks no network.
+func TestFixTestifyImports_MigratedModuleBuilds(t *testing.T) {
 	t.Serial()
 	forkStub, err := filepath.Abs(filepath.Join("testdata", "src", "forkstub"))
 	require.NoError(t, err)
@@ -239,12 +225,12 @@ func TestFixTestifyImports_VendorConsistency(t *testing.T) {
 	write := func(name, content string) {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(content), 0644))
 	}
-	write("go.mod", "module vendoredexample\n\ngo 1.21\n\n"+
+	write("go.mod", "module migratedexample\n\ngo 1.21\n\n"+
 		"require github.com/wow-look-at-my/testify v1.9.0\n\n"+
 		"replace github.com/wow-look-at-my/testify => "+forkStub+"\n\n"+
 		"replace github.com/stretchr/testify => "+upstreamStub+"\n")
-	write("foo.go", "package vendoredexample\n\n// Foo exists so the package has a non-test file to build.\nfunc Foo() int { return 1 }\n")
-	write("foo_test.go", `package vendoredexample
+	write("foo.go", "package migratedexample\n\n// Foo exists so the package has a non-test file to build.\nfunc Foo() int { return 1 }\n")
+	write("foo_test.go", `package migratedexample
 
 import (
 	"testing"
@@ -260,44 +246,26 @@ func TestFoo(t *testing.T) {
 
 	t.Chdir(dir)
 
-	// Set up a vendored state on the fork (resolved via the local stub).
-	for _, args := range [][]string{{"mod", "tidy"}, {"mod", "vendor"}} {
+	run := func(args ...string) {
+		t.Helper()
 		cmd := exec.Command("go", args...)
 		cmd.Dir = dir
 		out, err := cmd.CombinedOutput()
-		require.NoError(t, err, "vendor setup (go %v):\n%s", args, out)
+		require.NoError(t, err, "go %v:\n%s", args, out)
 	}
-	modulesTxt := filepath.Join(dir, "vendor", "modules.txt")
-	pre, err := os.ReadFile(modulesTxt)
-	require.NoError(t, err)
-	require.Contains(t, string(pre), "github.com/wow-look-at-my/testify/assert", "fixture should start with the fork vendored")
+	run("mod", "tidy")
 
-	// Run the rewriter: flip imports to upstream and resync the vendor tree.
 	wrote, err := FixTestifyImports(NewEditor(true))
 	require.NoError(t, err)
 	assert.True(t, wrote)
 
-	// Imports flipped in source.
 	src, _ := os.ReadFile(filepath.Join(dir, "foo_test.go"))
 	assert.Contains(t, string(src), "github.com/stretchr/testify/assert")
 	assert.NotContains(t, string(src), "wow-look-at-my/testify")
-
-	// go.mod now requires upstream testify; the fork is no longer vendored.
 	gomod, _ := os.ReadFile(filepath.Join(dir, "go.mod"))
 	assert.Contains(t, string(gomod), "require github.com/stretchr/testify")
-	post, err := os.ReadFile(modulesTxt)
-	require.NoError(t, err)
-	assert.Contains(t, string(post), "github.com/stretchr/testify/assert")
-	assert.NotContains(t, string(post), "github.com/wow-look-at-my/testify/assert")
-	_, statErr := os.Stat(filepath.Join(dir, "vendor", "github.com", "wow-look-at-my"))
-	assert.True(t, os.IsNotExist(statErr), "fork must not remain in the vendor tree")
+	assert.NotContains(t, string(gomod), "require github.com/wow-look-at-my/testify")
 
-	// The vendored module builds and vets with -mod=vendor (no "inconsistent
-	// vendoring" error).
-	for _, args := range [][]string{{"build", "-mod=vendor", "./..."}, {"vet", "-mod=vendor", "./..."}} {
-		cmd := exec.Command("go", args...)
-		cmd.Dir = dir
-		out, err := cmd.CombinedOutput()
-		assert.NoError(t, err, "go %v failed:\n%s", args, out)
-	}
+	run("build", "./...")
+	run("vet", "./...")
 }

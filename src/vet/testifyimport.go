@@ -29,8 +29,8 @@ type importRewrite struct{ old, new string }
 // FixTestifyImports scans all Go files for imports of the in-house
 // wow-look-at-my/testify fork and routes each offending file through ed. A
 // fix-mode editor rewrites the import to upstream stretchr/testify and resyncs
-// the module graph (go mod tidy, plus go mod vendor when the repo vendors its
-// dependencies). A check-mode (CI) editor records a violation instead, so a
+// the module graph (go mod tidy).
+// A check-mode (CI) editor records a violation instead, so a
 // tree still on the fork fails CI rather than passing green. (The fork is being
 // removed, so an unmigrated import is a latent unresolvable-module break.)
 //
@@ -76,7 +76,7 @@ func FixTestifyImports(ed Editor) (bool, error) {
 		return false, err
 	}
 
-	// Sync only after rewriting files, so upstream testify is required and any vendor tree stays consistent.
+	// Sync only after rewriting files, so upstream testify is required.
 	if anyWrote {
 		if err := syncModuleGraph(); err != nil {
 			return anyWrote, err
@@ -124,23 +124,7 @@ func syncModuleGraph() error {
 	tidy := exec.Command("go", "mod", "tidy")
 	tidy.Stdout = os.Stdout
 	tidy.Stderr = os.Stderr
-	if err := tidy.Run(); err != nil {
-		return err
-	}
-	return syncVendorIfPresent()
-}
-
-// syncVendorIfPresent rebuilds the vendor tree when vendor/modules.txt exists so
-// that a vendored repo (e.g. containerd) stays buildable with -mod=vendor after
-// imports change. It is a no-op for repos that don't vendor.
-func syncVendorIfPresent() error {
-	if _, err := os.Stat(filepath.Join("vendor", "modules.txt")); err != nil {
-		return nil // not a vendored module
-	}
-	vendor := exec.Command("go", "mod", "vendor")
-	vendor.Stdout = os.Stdout
-	vendor.Stderr = os.Stderr
-	return vendor.Run()
+	return tidy.Run()
 }
 
 func printTestifyFix(filename, oldImport, newImport string) {
