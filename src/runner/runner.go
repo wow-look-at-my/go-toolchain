@@ -69,6 +69,15 @@ func Cmd(name string, args ...string) *Config {
 	return &Config{Name: name, Args: args}
 }
 
+// PipelineTestEnv tells the go command that the pipeline started this go test.
+const PipelineTestEnv = "GO_TOOLCHAIN_PIPELINE_TEST"
+
+// GoTest creates the Config of a go test the pipeline starts. The earliest of
+// args is test.
+func GoTest(args ...string) *Config {
+	return Cmd("go", args...).WithEnv(PipelineTestEnv, "1")
+}
+
 // WithEnv adds an environment variable
 func (c *Config) WithEnv(key, value string) *Config {
 	if c.Env == nil {

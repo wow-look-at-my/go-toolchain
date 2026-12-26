@@ -31,13 +31,13 @@ With the opt-out active, a **wasm-only** target list leaves the publish step not
 
 **GOMEMLIMIT.** The cgroup default lives in the fork's runtime and reads `/proc/self/cgroup`. It is inert on both wasm ports. Nothing is injected into wasm sources. Nothing has to be.
 
-**Running and testing wasm binaries.** The build pipeline never executes matrix artifacts, and the test phase always runs on the HOST platform — wasm builds do not change what `go test` tests. To run the artifacts or execute a package's tests under wasm, use the fork toolchain's exec wrappers in `<goroot>/lib/wasm` (`go_js_wasm_exec` needs Node.js 18+. `go_wasip1_wasm_exec` needs wasmtime, or wazero via `GOWASIRUNTIME=wazero`):
+**Running and testing wasm binaries.** The build pipeline never executes matrix artifacts. The test phase always runs on the HOST platform — wasm builds do not change what the test phase tests. To run an artifact, use the fork toolchain's exec wrappers in `<goroot>/lib/wasm` (`go_js_wasm_exec` needs Node.js 18+. `go_wasip1_wasm_exec` needs wasmtime, or wazero via `GOWASIRUNTIME=wazero`):
 
 ```bash
-GOROOT=$HOME/.cache/go-toolchain/cosmo/<key>/go
-PATH="$GOROOT/bin:$GOROOT/lib/wasm:$PATH" GOTOOLCHAIN=local \
-  GOOS=js GOARCH=wasm go test ./...
+<goroot>/lib/wasm/go_js_wasm_exec build/<name>_wasm_js
 ```
+
+Nothing runs a package's own tests under wasm in a module with the fork mark: `go test` refuses there ([FORK-MARK.md](FORK-MARK.md)). The pipeline has no wasm test phase.
 
 Rejected spellings fail fast with a pointer to the right one. Use `--cosmo-platforms` to choose which hosts it covers), and a wasm target in `--cosmo-platforms` (an APE covers native hosts, and wasm is not one).
 
