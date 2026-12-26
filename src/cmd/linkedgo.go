@@ -46,6 +46,10 @@ func RunLinkedGo(argv []string) (int, bool) {
 	if !isGoName(argv[0]) {
 		return gocmd.Run(goArgs), true
 	}
+	if err := refuseGoTest(argv[1:]); err != nil {
+		logger.Error("go: %v", err)
+		return 1, true
+	}
 	self, err := goProgramPath(argv[0])
 	if err != nil {
 		logger.Error("go: %v", err)

@@ -51,10 +51,8 @@ func withForkMark(name string, data []byte) ([]byte, bool, error) {
 	if err != nil {
 		return nil, false, fmt.Errorf("mark go.mod: %w", err)
 	}
-	for _, line := range file.Godebug {
-		if line.Key == forkMarkKey && line.Value == "1" {
-			return data, false, nil
-		}
+	if hasForkMark(file) {
+		return data, false, nil
 	}
 	if err := file.AddGodebug(forkMarkKey, "1"); err != nil {
 		return nil, false, fmt.Errorf("mark go.mod: %w", err)

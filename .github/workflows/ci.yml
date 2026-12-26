@@ -33,6 +33,8 @@ jobs:
       # No persisted credentials: the header checkout leaves in the workspace names THIS repository, so every git question about another is asked as the wrong identity. The fork follows this branch at the commit the run locked, the same commit the pipeline's resolveForkCommit takes.
       - uses: wow-look-at-my/actions@parallel-checkout#latest
         with:
+          # The fork's .syso files are LFS objects, and its go command refuses a pointer.
+          lfs: true
           persist-credentials: false
           submodule-branch: ${{ github.ref_name }}
           submodule-branch-lock: https://pazer.build
@@ -246,6 +248,7 @@ jobs:
     steps:
       - uses: wow-look-at-my/actions@parallel-checkout#latest
         with:
+          lfs: true
           persist-credentials: false
           submodule-branch: ${{ github.ref_name }}
           submodule-branch-lock: https://pazer.build
@@ -352,6 +355,7 @@ jobs:
     steps:
       - uses: wow-look-at-my/actions@parallel-checkout#latest
         with:
+          lfs: true
           submodule-branch: ${{ github.ref_name }}
           submodule-branch-lock: https://pazer.build
 
