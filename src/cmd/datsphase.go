@@ -169,6 +169,35 @@ func datsSandbox() dats.Sandbox {
 	return dats.Sandbox{Mode: datsrunner.SandboxNone}
 }
 
+// printDatsFailures prints the command and the output of each failed test.
+// The "#" on every line keeps a "::" in that output from reaching the runner
+// as a workflow command.
+func printDatsFailures(w io.Writer, res *dats.Result) {
+	for _, file := range res.Files {
+		for _, test := range file.Results {
+			if test.Passed || test.Command == "" {
+				continue
+			}
+			fmt.Fprintf(w, "\nnot ok %d - %s (%s)\n", test.Index+1, test.Name, file.Path)
+			printDatsBlock(w, "command", test.Command)
+			printDatsBlock(w, "stdout", test.Stdout)
+			printDatsBlock(w, "stderr", test.Stderr)
+		}
+	}
+}
+
+// printDatsBlock prints a labelled block, and nothing when text is empty.
+func printDatsBlock(w io.Writer, label, text string) {
+	text = strings.TrimRight(text, "\n")
+	if text == "" {
+		return
+	}
+	fmt.Fprintf(w, "  # %s:\n", label)
+	for _, line := range strings.Split(text, "\n") {
+		fmt.Fprintf(w, "  #   %s\n", line)
+	}
+}
+
 // runDatsPhase runs the module's dats suites (if any) against the binaries
 // built, in this process. Go-toolchain links the dats library, so the
 // suite-presence gate is the only thing standing between a module and its
@@ -200,10 +229,10 @@ func runDatsPhase(quiet bool, artifacts []datsArtifact) error {
 	}
 	defer os.RemoveAll(buildDir)
 
-	// stdout normally, or stderr under --json (stdout carries the payload). Held writer; see logging.go.
-	out := rawStdout
+	// stdout normally, or stderr under --json (stdout carries the payload).
+	var out io.Writer = os.Stdout
 	if quiet {
-		out = rawStderr
+		out = os.Stderr
 	}
 	if st != nil {
 		out = &noteFirstWrite{w: out, note: st.noteOutput}
@@ -219,8 +248,7 @@ func runDatsPhase(quiet bool, artifacts []datsArtifact) error {
 		// A staged APE extracts its loader under TMPDIR instead of rewriting itself, so concurrent copies do not race.
 		Jobs:   runtime.NumCPU(),
 		Output: out,
-		// A failed command's stdout and stderr print only under Verbose. A red suite with no output cannot be diagnosed from a CI log.
-		Verbose: true,
+		// Verbose stays off: it prints the script of each test that passed. printDatsFailures covers the failed tests.
 		Sandbox: datsSandbox(),
 		Env: []string{
 			datsBuildDirEnv + "=" + buildDir,
@@ -231,6 +259,7 @@ func runDatsPhase(quiet bool, artifacts []datsArtifact) error {
 	if err != nil {
 		return fail(err)
 	}
+	printDatsFailures(out, res)
 	if ctx.Err() != nil {
 		return fail(errors.New("a signal or the time limit stopped the run, and each test that was not over failed"))
 	}

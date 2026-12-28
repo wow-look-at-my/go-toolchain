@@ -304,7 +304,7 @@ func TestRunDatsPhaseQuietRoutesReportToStderr(t *testing.T) {
 	require.NoError(t, runDatsPhase(true, nil))
 	require.Len(t, *calls, 1)
 	// --json mode: stdout carries the JSON payload, so the report goes to stderr, unwrapped.
-	assert.Equal(t, rawStderr, (*calls)[0].opts.Output)
+	assert.Equal(t, os.Stderr, (*calls)[0].opts.Output)
 }
 
 func TestRunDatsPhaseOutputTerminatesTheStepLine(t *testing.T) {
@@ -334,30 +334,70 @@ func TestRunDatsPhaseNamesTheTestASignalCutOff(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, datsSuiteDir), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, datsSuiteDir, "hang.dats"), []byte(suite), 0o644))
 
-	var log bytes.Buffer
 	old := datsRunFunc
 	datsRunFunc = func(ctx context.Context, opts dats.Options) (*dats.Result, error) {
-		opts.Output = &log
 		opts.Sandbox = dats.Sandbox{Mode: datsrunner.SandboxNone}
 		return old(ctx, opts)
 	}
 	t.Cleanup(func() { datsRunFunc = old })
 
-	ended := make(chan error, 1)
-	go func() { ended <- runDatsPhase(false, nil) }()
-	require.Eventually(t, func() bool { _, err := os.Stat(started); return err == nil }, 30*time.Second, 10*time.Millisecond)
-	self, err := os.FindProcess(os.Getpid())
-	require.NoError(t, err)
-	require.NoError(t, self.Signal(syscall.SIGTERM))
+	log := captureStdout(func() {
+		ended := make(chan error, 1)
+		go func() { ended <- runDatsPhase(false, nil) }()
+		require.Eventually(t, func() bool { _, err := os.Stat(started); return err == nil }, 30*time.Second, 10*time.Millisecond)
+		self, err := os.FindProcess(os.Getpid())
+		require.NoError(t, err)
+		require.NoError(t, self.Signal(syscall.SIGTERM))
 
-	select {
-	case err := <-ended:
-		assert.ErrorContains(t, err, "a signal or the time limit stopped the run")
-	case <-time.After(30 * time.Second):
-		t.Fatal("the signal did not end the suites")
+		select {
+		case err := <-ended:
+			assert.ErrorContains(t, err, "a signal or the time limit stopped the run")
+		case <-time.After(30 * time.Second):
+			t.Fatal("the signal did not end the suites")
+		}
+	})
+	assert.Contains(t, log, "not ok 1 - waits for what never comes")
+	assert.Contains(t, log, "#   said-before-the-hang", "the output of the test up to the signal")
+}
+
+// runRealSuite runs the phase on a suite with the real dats library, unsandboxed, and returns its stdout.
+func runRealSuite(t *testing.T, suite string) (string, error) {
+	t.Helper()
+	dir := chdirWithSuite(t)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, datsSuiteDir, "cli.dats"), []byte(suite), 0o644))
+	old := datsRunFunc
+	datsRunFunc = func(ctx context.Context, opts dats.Options) (*dats.Result, error) {
+		opts.Sandbox = dats.Sandbox{Mode: datsrunner.SandboxNone}
+		return old(ctx, opts)
 	}
-	assert.Contains(t, log.String(), "not ok 1 - waits for what never comes")
-	assert.Contains(t, log.String(), "said-before-the-hang", "the output of the test up to the signal")
+	t.Cleanup(func() { datsRunFunc = old })
+	var err error
+	log := captureStdout(func() { err = runDatsPhase(false, nil) })
+	return log, err
+}
+
+// The report has to use the same os.Stdout as the step lines, or it lands ahead of its header.
+func TestRunDatsPhasePrintsAPassingTestOnOneLineUnderItsStep(t *testing.T) {
+	t.Serial()
+	log, err := runRealSuite(t, "tests:\n\t- desc: passes\n\t  cmd: |\n\t\techo first-script-line\n\t\techo second-script-line\n")
+	require.NoError(t, err)
+
+	header := strings.Index(log, "⇒ Running dats suites...")
+	report := strings.Index(log, "ok 1 - passes\n")
+	require.NotEqual(t, -1, header, log)
+	require.NotEqual(t, -1, report, log)
+	assert.Less(t, header, report)
+	assert.NotContains(t, log, "script-line", "a passing test prints no script")
+}
+
+func TestRunDatsPhasePrintsTheScriptAndOutputOfAFailedTest(t *testing.T) {
+	t.Serial()
+	log, err := runRealSuite(t, "tests:\n\t- desc: fails\n\t  cmd: |\n\t\techo ::error::from-stdout\n\t\techo from-stderr >&2\n\t\texit 3\n")
+	require.Error(t, err)
+
+	assert.Contains(t, log, "  # command:\n  #   echo ::error::from-stdout\n  #   echo from-stderr >&2\n  #   exit 3\n")
+	assert.Contains(t, log, "  # stdout:\n  #   ::error::from-stdout\n")
+	assert.Contains(t, log, "  # stderr:\n  #   from-stderr\n")
 }
 
 func TestRunDatsOnlyRunsSuitesWithoutAModule(t *testing.T) {

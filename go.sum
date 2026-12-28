@@ -124,6 +124,7 @@ github.com/sourcegraph/jsonrpc2 v0.2.3 git:f50bb34c705b200ce20e9a81412e1b81167c1
 github.com/sourcegraph/jsonrpc2 v0.2.3 h1:0VYp5WZ2irQvRK8OKKxZAbbplj6Pmda07MXm+Mdz3GQ=
 github.com/sourcegraph/jsonrpc2 v0.2.3/go.mod git:f50bb34c705b200ce20e9a81412e1b81167c18ae
 github.com/sourcegraph/jsonrpc2 v0.2.3/go.mod h1:0jBvyko0tdLpe6ntNSF/mvFalb/RPRXcmogoV47cEWc=
+github.com/spf13/cobra v1.10.2 git:88b30ab89da2d0d0abb153818746c5a2d30eccec
 github.com/spf13/cobra v1.10.2 h1:DMTTonx5m65Ic0GOoRY2c16WCbHxOOw6xxezuLaBpcU=
 github.com/spf13/cobra v1.10.2/go.mod h1:7C1pvHqHw5A4vrJfjNwvOdzYu0Gml16OCs2GRiTUUS4=
 github.com/spf13/pflag v1.0.9/go.mod h1:McXfInJRrz4CZXVZOBLb0bTZqETkiAhM9Iw0y3An2Bg=

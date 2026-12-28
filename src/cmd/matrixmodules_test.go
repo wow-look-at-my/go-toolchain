@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/wow-look-at-my/go-containers/set"
 	"github.com/wow-look-at-my/go-toolchain/src/runner"
+	"github.com/wow-look-at-my/go-toolchain/src/summary"
 )
 
 // A repository root with no go.mod is a tree of modules. matrix has to walk it
@@ -100,6 +101,23 @@ func TestMatrixBuildsEveryModuleInTheTree(t *testing.T) {
 
 	assert.ElementsMatch(t, []string{"cli", "tool"}, builtBinaries(mock))
 	assert.Equal(t, 2, matrixBuiltBinaries)
+}
+
+// The action runs matrix, so this is the summary a reader of a CI run sees.
+func TestMatrixSummaryListsEveryArtifactSize(t *testing.T) {
+	t.Serial()
+	moduleTree(t, []string{"cli", "tool"}, "cli", "tool")
+	matrixTestFlags(t)
+	builtArtifactSizes() // forget what earlier tests recorded
+
+	var sd summary.SummaryData
+	require.NoError(t, runMatrixModulesInto(matrixMock(t), &sd))
+
+	var names []string
+	for _, artifact := range sd.Artifacts {
+		names = append(names, artifact.Name)
+	}
+	assert.ElementsMatch(t, []string{"cli", "tool"}, names)
 }
 
 // A library beside the module that ships the binary is the ordinary shape of
