@@ -138,6 +138,9 @@ func runMatrixModulesInto(r runner.CommandRunner, sd *summary.SummaryData) error
 	if matrixBuiltBinaries == 0 {
 		return fmt.Errorf("no main packages found to build in any of the %d modules", len(modules))
 	}
+	if sd != nil {
+		sd.Artifacts = builtArtifactSizes()
+	}
 	return nil
 }
 

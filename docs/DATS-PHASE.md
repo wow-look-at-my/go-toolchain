@@ -67,10 +67,11 @@ So `build-everywhere`'s NT leg installs nothing, OSType rejects the runner's own
 ## How the run is configured
 
 - `Paths: []string{"dats"}` — the suite directory, nothing else.
-- `Jobs: 0` (serial) on purpose: the report stays byte-deterministic, and staged APE copies never race their first-exec self-assimilation.
+- `Jobs` is the CPU count. dats prints results in declaration order, and a staged APE extracts its loader under TMPDIR instead of rewriting itself.
+- `Verbose` is off, because it prints the script of each passing test. `printDatsFailures` prints the command, stdout and stderr of each failed test after the report.
 - `Sandbox` is dats' zero value, which is auto (bwrap → seatbelt → docker).
 - `Env` carries only `GO_TOOLCHAIN_DATS_BUILD_DIR`. Build caching now lives in gosmopolitan's `cmd/go` (see [CACHE.md](CACHE.md)), which degrades gracefully when its shared-cache endpoint is unreachable. So a suite's own `go` commands need no isolation from it.
-- Output goes to stdout through `logStep("Running dats suites")`, wrapped in `noteFirstWrite` so the step's `...` line is terminated by the report's first byte. Under `--json` it goes to stderr instead, so stdout stays clean JSON.
+- Output goes to stdout through `logStep("Running dats suites")`, wrapped in `noteFirstWrite` so the step's `...` line is terminated by the report's first byte. The phase reads `os.Stdout` when it runs. `rawStdout` goes around the logx pipe that carries the step lines, so a report on it lands ahead of its own header. Under `--json` it goes to stderr instead, so stdout stays clean JSON.
 
 ## Failure and coverage
 
