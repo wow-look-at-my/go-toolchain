@@ -230,7 +230,6 @@ func runDatsPhase(quiet bool, artifacts []datsArtifact) error {
 	defer os.RemoveAll(buildDir)
 
 	// stdout normally, or stderr under --json (stdout carries the payload).
-	// rawStdout goes around the logx pipe, so its lines overtake the step's own.
 	var out io.Writer = os.Stdout
 	if quiet {
 		out = os.Stderr
