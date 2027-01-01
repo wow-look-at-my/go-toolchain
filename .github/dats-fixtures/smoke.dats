@@ -142,6 +142,7 @@ tests:
 		cat go.mod
 		ver=$(sed -n "s|^.*github.com/klauspost/compress \(v[0-9.]*\).*$|\1|p" go.mod | head -1)
 		echo "required: $ver"
+		cat go.sum
 		grep -q "^github.com/klauspost/compress $ver h1:" go.sum
 		echo "go.sum holds the required version"
 		if grep -q "^github.com/klauspost/compress v1.19.1 h1:" go.sum; then echo "go.sum still holds the vulnerable version"; fi
