@@ -71,6 +71,15 @@ func requireFixtureModules(t *testing.T, modules ...string) {
 	require.NoError(t, os.WriteFile("go.mod", []byte(text), 0o644))
 }
 
+// markFixtureModule writes the fork mark into the go.mod in the current
+// directory, which is the line a module under this pipeline has committed
+// (docs/FORK-MARK.md).
+func markFixtureModule(t *testing.T) {
+	t.Helper()
+	text := goModText(t) + "\ngodebug " + forkMarkKey + "=1 " + forkMarkNote + "\n"
+	require.NoError(t, os.WriteFile("go.mod", []byte(text), 0o644))
+}
+
 func goModText(t *testing.T) string {
 	t.Helper()
 	data, err := os.ReadFile("go.mod")
@@ -157,6 +166,7 @@ func TestAnUnchangedTreeWithAnOutdatedDependencyOfTheSameOwnerLeavesGoModAsItIs(
 	calls := rootPipelineFixture(t)
 	require.NoError(t, os.WriteFile("go.mod", []byte("module github.com/acme-fixture/app\n\ngo 1.21\n"), 0o644))
 	requireFixtureModules(t, pipelineOldModule)
+	markFixtureModule(t)
 	before := goModText(t)
 	linked := stubLinkedGo(t, "")
 	treeUnchanged = true
@@ -164,7 +174,7 @@ func TestAnUnchangedTreeWithAnOutdatedDependencyOfTheSameOwnerLeavesGoModAsItIs(
 
 	require.NoError(t, runWithRunner(mock, nil))
 
-	assert.Equal(t, before, goModText(t), "no rule rewrote go.mod, so the tree is the one the last green run tested")
+	assert.Equal(t, before, goModText(t), "the module arrives marked, and no rule rewrote it, so the tree is the one the last green run tested")
 	assert.Empty(t, *linked, "the outdated check starts no go command that raises a dependency")
 	assert.True(t, treeUnchanged)
 	assert.Equal(t, 0, *tests)
