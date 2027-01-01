@@ -3,6 +3,7 @@
 package cmd
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -83,6 +84,24 @@ func raiseVulnerableDeps(root string) error {
 	}
 	advisoriesChecked.Add(path + "\x00" + string(text))
 	return nil
+}
+
+// raisedVulnerableDeps is raiseVulnerableDeps, and reports whether it rewrote
+// the go.mod under root.
+func raisedVulnerableDeps(root string) (bool, error) {
+	path := filepath.Join(root, "go.mod")
+	before, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return false, err
+	}
+	if err := raiseVulnerableDeps(root); err != nil {
+		return false, err
+	}
+	after, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return false, err
+	}
+	return !bytes.Equal(before, after), nil
 }
 
 // advisoryLookupFailed fails the run where a failed snapshot submission fails

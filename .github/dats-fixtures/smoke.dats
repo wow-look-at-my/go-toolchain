@@ -128,6 +128,8 @@ tests:
 	  outputs:
 		stdout:
 			- "Build successful"
+			# The module requires a testify release that newer ones follow, so the outdated check has to name it.
+			- "outdated dependency: github.com/stretchr/testify is required at v1.11.1, and the newest version is "
 
 	# A module that requires a dependency at a version a published advisory
 	# covers. The pipeline raises the require, and the linked go command's tidy

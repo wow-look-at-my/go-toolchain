@@ -12,7 +12,15 @@ Nor is "build somewhere else" a way out. `insideWorkspace()` checks the working 
 
 ## What the pipeline does about a dependency's version
 
-Each rule reads the `require` lines of the module's `go.mod`. They run in `RunTestsWithCoverage` (`testphase.go`), which the root pipeline and `matrix` share.
+Each rule reads the `require` lines of the module's `go.mod`. They run in `RunTestsWithCoverage` (`testphase.go`), which the root pipeline and `matrix` share. The root pipeline also runs them on a tree that has not changed since the last green run (`runWithRunnerOnce`, `root.go`), which reaches no test phase. An advisory can be published after that run. A raise there makes the tree a changed one, so the tests and the build run on the raised `go.mod`. Each rule runs a single time for a module in a run.
+
+| The run | The raise past an advisory | The outdated warning |
+| --- | --- | --- |
+| Root pipeline or `matrix`, tree changed | Runs | Runs |
+| Root pipeline, tree unchanged, outputs missing | Runs | Runs |
+| Root pipeline, tree unchanged, outputs present ("Up to date, nothing to do") | Does not run: the run ends ahead of every phase | Does not run |
+| `--json` | Runs | Does not run |
+| The second pass after vet rewrote files | Already ran | Already ran |
 
 | The dependency | What the run does | Where |
 | --- | --- | --- |
@@ -35,7 +43,9 @@ An org module follows a branch head ([ORG-PINS.md](ORG-PINS.md)), as a required 
 
 A request names as many modules as fit: the list accepts a bounded count of packages in an `affects` parameter. `advisoryBatches` also keeps the URL short. A module list of ordinary size is a single request, plus a request for each further page of the answer. GitHub limits requests by the hour, for a token and far lower for an anonymous caller. A refusal for that reason says so in the error.
 
-An advisory names a vulnerable range and the first patched version. `planRaise` walks the required version up: while an advisory covers it, the version moves to that advisory's patched version. The version never moves down. A withdrawn advisory is ignored. An advisory that names no patched version, or a patched version in another major version than the module path carries, is a warning. It leaves the line as it is.
+An advisory names a vulnerable range and the first patched version. `planRaise` walks the required version up: while an advisory covers it, the version moves to that advisory's patched version. The version never moves down. A withdrawn advisory is ignored. A raise stays in the major version the `require` line is on, and a line that is already `+incompatible` moves inside its major version. It stays `+incompatible`.
+
+An advisory that names no patched version. Or a patched version only in a higher major version, is a warning that names the advisory and that version. It leaves the line as it is.
 
 The raise rewrites the version token on the `require` line and nothing else, the way the org pin repair does. The `go mod tidy` that follows is the linked go command, and it resolves the raise and writes `go.sum`. Locally the tree is left rewritten for the developer to commit. In CI the dirty-tree gate then fails the build and prints the diff to commit.
 
@@ -45,7 +55,7 @@ The raise rewrites the version token on the `require` line and nothing else, the
 
 `DepChecker` reads the direct dependencies from `go.mod`. It asks the go command this binary links for the newest version of each, in a single `go list -m -u -json` (`linkedGoOutput`, `linkedgocmd.go`). That command is the go link `EnsureGoVersion` set up. Nothing here starts a `go` found on `PATH`, and with no link the check fails. A failed check is a warning.
 
-The persistent cache (`depscache_file.go`) answers ahead of the go command. An outdated answer never expires. An up-to-date answer holds for `upToDateCacheDuration`.
+The persistent cache (`depscache_file.go`) answers ahead of the go command. An outdated answer never expires. An up-to-date answer holds for `upToDateCacheDuration`. Only a module the go command reported is recorded: a module missing from its answer fails the check and is recorded nowhere.
 
 A direct dependency under the module's own host and owner prefix is raised with the linked go command (`go get -u`, then `go mod tidy`) and is not warned about.
 

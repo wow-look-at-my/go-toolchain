@@ -371,12 +371,25 @@ func runWithRunnerOnce(r runner.CommandRunner, isRetry bool, sd *summary.Summary
 	if err := checkSubmodulesForward(r, moduleRoot()); err != nil {
 		return err
 	}
+	// Ahead of the unchanged-tree exit too: an advisory can be published after the last green run.
+	raised, err := raisedVulnerableDeps(moduleRoot())
+	if err != nil {
+		return err
+	}
+	if raised {
+		// The tree the last green run answered for is not this tree any more, so the tests and the build run.
+		treeUnchanged = false
+	}
 
 	// Vet and the tests read the inputs, and the inputs are what they answer
 	// about. An unchanged tree that lost its outputs has to build again.
 	// Asking that question again only re-runs a suite whose answer is on file.
 	// It is also the path that reaches the build with no coverage to report.
 	if treeUnchanged && !isRetry {
+		// This path reaches no test phase, which is where the other paths check for outdated dependencies.
+		if !quiet {
+			warnOutdatedDirectDeps(moduleRoot())
+		}
 		waitForCommentScan() // This path reaches no vet, so the sweep lands here.
 		logger.Output("⇒ Tests and vet skipped: the tree has not changed since the last green run")
 		br, builtArtifacts, err := runBuildPhase(r, quiet)
