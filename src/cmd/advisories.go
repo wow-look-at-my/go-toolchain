@@ -30,8 +30,31 @@ type advisory struct {
 // advisoryLookupFunc answers the published advisories for module paths, as a seam.
 var advisoryLookupFunc = lookupAdvisories
 
-// advisoryChunk bounds the module paths a request names, which keeps its URL short.
-const advisoryChunk = 50
+// A request names as many modules as the list accepts in one affects parameter, inside a URL a server still reads.
+const (
+	// advisoryBatchEntries is the most packages the list accepts in one affects parameter.
+	advisoryBatchEntries = 1000
+	// advisoryBatchBytes bounds the affects value of one request, which keeps its URL short.
+	advisoryBatchBytes = 4000
+)
+
+// advisoryBatches splits affects into the fewest runs that each fit one request.
+func advisoryBatches(affects []string) [][]string {
+	var batches [][]string
+	start, size := 0, 0
+	for i, entry := range affects {
+		grown := size + len(entry) + 1
+		if i > start && (i-start == advisoryBatchEntries || grown > advisoryBatchBytes) {
+			batches = append(batches, affects[start:i])
+			start, grown = i, len(entry)+1
+		}
+		size = grown
+	}
+	if start < len(affects) {
+		batches = append(batches, affects[start:])
+	}
+	return batches
+}
 
 // advisoryRecord is an entry of GitHub's global advisories list.
 type advisoryRecord struct {
@@ -52,9 +75,8 @@ type advisoryRecord struct {
 // asks as an anonymous caller.
 func lookupAdvisories(paths []string) ([]advisory, error) {
 	var found []advisory
-	for start := 0; start < len(paths); start += advisoryChunk {
-		end := min(start+advisoryChunk, len(paths))
-		chunk, err := advisoriesNaming(paths[start:end])
+	for _, batch := range advisoryBatches(paths) {
+		chunk, err := advisoriesNaming(batch)
 		if err != nil {
 			return nil, err
 		}

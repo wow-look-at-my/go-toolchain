@@ -26,6 +26,8 @@ An org module follows a branch head ([ORG-PINS.md](ORG-PINS.md)), and a replaced
 
 `raiseVulnerableDeps` asks GitHub's global advisories list (`GET /advisories?ecosystem=go&affects=...`, `advisories.go`) for the reviewed Go advisories that cover a required module at the version `go.mod` requires. The list is public. The request carries `GITHUB_TOKEN` or `GH_TOKEN` when the run has one, which the go-toolchain action always passes, and is anonymous otherwise. It needs no grant in the workflow's `permissions` block.
 
+A request names as many modules as fit: the list accepts a bounded count of packages in an `affects` parameter. `advisoryBatches` also keeps the URL short. A module list of ordinary size is a single request, plus a request for each further page of the answer. GitHub limits requests by the hour, for a token and far lower for an anonymous caller. A refusal for that reason says so in the error.
+
 An advisory names a vulnerable range and the first patched version. `planRaise` walks the required version up: while an advisory covers it, the version moves to that advisory's patched version. The version never moves down. A withdrawn advisory is ignored. An advisory that names no patched version, or a patched version in another major version than the module path carries, is a warning. It leaves the line as it is.
 
 The raise rewrites the version token on the `require` line and nothing else, the way the org pin repair does. The `go mod tidy` that follows is the linked go command, and it resolves the raise and writes `go.sum`. Locally the tree is left rewritten for the developer to commit. In CI the dirty-tree gate then fails the build and prints the diff to commit.

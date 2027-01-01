@@ -2,10 +2,12 @@ package cmd
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -86,6 +88,66 @@ func TestLookupAdvisoriesReadsEveryPageOfTheList(t *testing.T) {
 	assert.Equal(t, "100", first.URL.Query().Get("per_page"))
 	assert.Equal(t, "Bearer test-token", first.Header.Get("Authorization"))
 	assert.Equal(t, "cursor", requests[1].URL.Query().Get("after"))
+}
+
+func TestLookupAdvisoriesAsksAboutAModuleListInOneRequest(t *testing.T) {
+	t.Serial()
+	var asked []string
+	advisoryServer(t, func(w http.ResponseWriter, r *http.Request) {
+		asked = append(asked, r.URL.Query().Get("affects"))
+		writeAdvisories(t, w)
+	})
+	var affects []string
+	for i := 0; i < 120; i++ {
+		affects = append(affects, fmt.Sprintf("example.com/module-%03d@1.%d.0", i, i))
+	}
+
+	_, err := lookupAdvisories(affects)
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{strings.Join(affects, ",")}, asked, "a module list that fits one URL is one request")
+}
+
+func TestLookupAdvisoriesSplitsAListThatOverflowsARequest(t *testing.T) {
+	t.Serial()
+	var asked [][]string
+	advisoryServer(t, func(w http.ResponseWriter, r *http.Request) {
+		asked = append(asked, strings.Split(r.URL.Query().Get("affects"), ","))
+		writeAdvisories(t, w, advisoryJSON(fmt.Sprintf("GHSA-%d", len(asked)), "go", "example.com/a", "< 1.2.0", "1.2.0", nil))
+	})
+	var affects []string
+	for i := 0; i < 2500; i++ {
+		affects = append(affects, fmt.Sprintf("m.example/%04d@1.0.0", i))
+	}
+
+	found, err := lookupAdvisories(affects)
+
+	require.NoError(t, err)
+	var rejoined []string
+	for _, batch := range asked {
+		assert.LessOrEqual(t, len(batch), advisoryBatchEntries)
+		assert.LessOrEqual(t, len(strings.Join(batch, ",")), advisoryBatchBytes)
+		rejoined = append(rejoined, batch...)
+	}
+	assert.Equal(t, affects, rejoined, "every module is asked about, in order, in a single batch")
+	assert.Len(t, asked, 14, "the fewest requests the URL bound allows")
+	assert.Len(t, found, len(asked), "each batch's advisories are in the answer")
+}
+
+func TestAdvisoryBatchesHoldNoMoreEntriesThanTheListAccepts(t *testing.T) {
+	t.Serial()
+	var affects []string
+	for i := 0; i < 2001; i++ {
+		affects = append(affects, "a")
+	}
+
+	batches := advisoryBatches(affects)
+
+	require.Len(t, batches, 3)
+	assert.Len(t, batches[0], advisoryBatchEntries)
+	assert.Len(t, batches[1], advisoryBatchEntries)
+	assert.Len(t, batches[2], 1)
+	assert.Empty(t, advisoryBatches(nil))
 }
 
 func TestLookupAdvisoriesAsksAnonymouslyWithNoToken(t *testing.T) {
