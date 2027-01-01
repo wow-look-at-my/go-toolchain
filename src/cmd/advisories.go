@@ -107,7 +107,7 @@ func advisoryPage(pageURL string) ([]advisory, string, error) {
 		return nil, "", fmt.Errorf("advisory response from %s: %w", pageURL, err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, "", fmt.Errorf("GET %s answered HTTP %d: %s%s", pageURL, resp.StatusCode, strings.TrimSpace(string(body)), anonymousHint(resp.StatusCode, token))
+		return nil, "", fmt.Errorf("GET %s answered HTTP %d: %s%s", pageURL, resp.StatusCode, strings.TrimSpace(string(body)), rateLimitNote(resp, string(body), token))
 	}
 	var records []advisoryRecord
 	if err := json.Unmarshal(body, &records); err != nil {
@@ -120,15 +120,25 @@ func advisoryPage(pageURL string) ([]advisory, string, error) {
 	return advisoriesIn(records), following, nil
 }
 
-// anonymousHint names the token that lifts the rate limit of an anonymous caller.
-func anonymousHint(status int, token string) string {
-	if token != "" {
+// rateLimitNote names GitHub's rate limit when it is why the list refused the
+// request, and whether the request carried a token. A refusal for another
+// reason gets no note.
+func rateLimitNote(resp *http.Response, body, token string) string {
+	if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusTooManyRequests {
 		return ""
 	}
-	if status != http.StatusForbidden && status != http.StatusTooManyRequests {
+	exhausted := resp.Header.Get("X-RateLimit-Remaining") == "0"
+	if !exhausted && resp.Header.Get("Retry-After") == "" && !strings.Contains(strings.ToLower(body), "rate limit") {
 		return ""
 	}
-	return " (an anonymous caller is rate limited: set GITHUB_TOKEN or GH_TOKEN)"
+	note := " (rate limited by GitHub"
+	if reset := resp.Header.Get("X-RateLimit-Reset"); reset != "" {
+		note += ", and the limit resets at epoch second " + reset
+	}
+	if token == "" {
+		return note + "; the request carried no token, and an anonymous caller shares a low limit with its address: set GITHUB_TOKEN or GH_TOKEN)"
+	}
+	return note + "; the request carried the token of this run)"
 }
 
 // nextAdvisoryPage reads the rel="next" URL out of a Link header. A next page on

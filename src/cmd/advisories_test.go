@@ -119,7 +119,39 @@ func TestLookupAdvisoriesNamesARefusedRequest(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "HTTP 403")
 	assert.Contains(t, err.Error(), "API rate limit exceeded")
+	assert.Contains(t, err.Error(), "rate limited by GitHub")
 	assert.Contains(t, err.Error(), "set GITHUB_TOKEN or GH_TOKEN")
+}
+
+func TestLookupAdvisoriesNamesTheRateLimitOfARunWithAToken(t *testing.T) {
+	t.Serial()
+	t.Setenv("GITHUB_TOKEN", "test-token")
+	advisoryServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-RateLimit-Remaining", "0")
+		w.Header().Set("X-RateLimit-Reset", "1798807417")
+		w.WriteHeader(http.StatusTooManyRequests)
+	})
+
+	_, err := lookupAdvisories([]string{"example.com/a"})
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "HTTP 429")
+	assert.Contains(t, err.Error(), "rate limited by GitHub, and the limit resets at epoch second 1798807417")
+	assert.Contains(t, err.Error(), "the request carried the token of this run")
+}
+
+func TestLookupAdvisoriesAddsNoRateLimitNoteToAnotherRefusal(t *testing.T) {
+	t.Serial()
+	advisoryServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		w.Write([]byte(`{"message":"Resource not accessible"}`))
+	})
+
+	_, err := lookupAdvisories([]string{"example.com/a"})
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "HTTP 403")
+	assert.NotContains(t, err.Error(), "rate limited")
 }
 
 func TestLookupAdvisoriesFailsOnAServerItCannotReach(t *testing.T) {
