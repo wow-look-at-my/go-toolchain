@@ -43,9 +43,15 @@ An org module follows a branch head ([ORG-PINS.md](ORG-PINS.md)), as a required 
 
 A request names as many modules as fit: the list accepts a bounded count of packages in an `affects` parameter. `advisoryBatches` also keeps the URL short. A module list of ordinary size is a single request, plus a request for each further page of the answer. GitHub limits requests by the hour, for a token and far lower for an anonymous caller. A refusal for that reason says so in the error.
 
-An advisory names a vulnerable range and the first patched version. `planRaise` walks the required version up: while an advisory covers it, the version moves to that advisory's patched version. The version never moves down. A withdrawn advisory is ignored. A raise stays in the major version the `require` line is on, and a line that is already `+incompatible` moves inside its major version. It stays `+incompatible`.
+An advisory names a vulnerable range and the first patched version. `planRaise` walks the required version up: while an advisory covers it, the version moves to that advisory's patched version. The version never moves down. A withdrawn advisory is ignored. A raise goes to a patched version that the same module path carries (`pathCarries`):
 
-An advisory that names no patched version. Or a patched version only in a higher major version, is a warning that names the advisory and that version. It leaves the line as it is.
+| The `require` line | The patched versions it can move to |
+| --- | --- |
+| A path with no major suffix | `v0` and `v1` versions, so a `v0` line can move to a `v1` version |
+| A path that ends in `/vN` | Versions of major version `N` |
+| A line that is already `+incompatible` | Versions of the major version it is on, and it stays `+incompatible` |
+
+A patched version in any other major version has another module path, and a move there changes the imports. The run does not make that move. It is a warning that names the advisory and the patched version. It leaves the line as it is. An advisory that names no patched version is the same warning with no version.
 
 The raise rewrites the version token on the `require` line and nothing else, the way the org pin repair does. The `go mod tidy` that follows is the linked go command, and it resolves the raise and writes `go.sum`. Locally the tree is left rewritten for the developer to commit. In CI the dirty-tree gate then fails the build and prints the diff to commit.
 
@@ -53,11 +59,16 @@ The raise rewrites the version token on the `require` line and nothing else, the
 
 ### The outdated warning
 
-`DepChecker` reads the direct dependencies from `go.mod`. It asks the go command this binary links for the newest version of each, in a single `go list -m -u -json` (`linkedGoOutput`, `linkedgocmd.go`). That command is the go link `EnsureGoVersion` set up. Nothing here starts a `go` found on `PATH`, and with no link the check fails. A failed check is a warning.
+`DepChecker` reads the direct dependencies from `go.mod`. It asks the go command this binary links for the newest version of each, in a single `go list -e -m -u -json` (`linkedGoOutput`, `linkedgocmd.go`). That command is the go link `EnsureGoVersion` set up. Nothing here starts a `go` found on `PATH`, and with no link the check fails.
 
-The persistent cache (`depscache_file.go`) answers ahead of the go command. An outdated answer never expires. An up-to-date answer holds for `upToDateCacheDuration`. Only a module the go command reported is recorded: a module missing from its answer fails the check and is recorded nowhere.
+The check rewrites no file. Every outdated direct dependency is a warning, whoever owns it, so the tree the check reads is the tree the run tests and builds.
 
-A direct dependency under the module's own host and owner prefix is raised with the linked go command (`go get -u`, then `go mod tidy`) and is not warned about.
+| What failed | What the run does |
+| --- | --- |
+| The whole command: it did not start, it exited with an error, or its output cannot be read | A warning that says not every direct dependency was checked. No answer is recorded |
+| A single module: the go command reported an error for it, or reported nothing for it | A warning of its own that names the module and the error. Every other module's answer is used and recorded |
+
+The persistent cache (`depscache_file.go`) answers ahead of the go command. An outdated answer never expires. An up-to-date answer holds for `upToDateCacheDuration`. Only a module the go command answered for is recorded: a module that failed is recorded nowhere, and the next run asks about it again.
 
 ## No self-update, but a passive update check
 

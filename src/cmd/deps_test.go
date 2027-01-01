@@ -9,32 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestShortenVersion(t *testing.T) {
-	t.Serial()
-	tests := []struct {
-		version string
-		want    string
-	}{
-		// Pseudo-versions get shortened to the hash's short prefix
-		{"v0.0.0-20240101120000-abc123def456", "abc123d"},
-		{"v1.2.3-0.20240101120000-1234567890ab", "1234567"},
-
-		// Regular versions pass through unchanged
-		{"v1.0.0", "v1.0.0"},
-		{"v2.3.4", "v2.3.4"},
-
-		// A hash already shorter than that prefix stays as-is
-		{"v0.0.0-20240101-abc", "abc"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.version, func(t *testing.T) {
-			got := shortenVersion(tt.version)
-			assert.Equal(t, tt.want, got)
-		})
-	}
-}
-
 func TestWaitForOutdatedDeps_Nil(t *testing.T) {
 	t.Serial()
 	// Should not panic with nil DepChecker

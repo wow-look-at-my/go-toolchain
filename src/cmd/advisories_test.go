@@ -325,7 +325,7 @@ func TestPlanRaiseChoosesTheLowestVersionNoAdvisoryCovers(t *testing.T) {
 		{
 			name: "a path with a major suffix, patched only in the next major version", module: "example.com/a/v2", version: "v2.1.0",
 			advs:    []advisory{{ID: "A", Module: "example.com/a/v2", Range: "< 3.0.0", Patched: "3.0.0"}},
-			unfixed: []string{"A (patched in v3.0.0, another major version)"},
+			unfixed: []string{"A (patched in v3.0.0, which this require line cannot move to)"},
 		},
 		{
 			name: "a path with a major suffix, patched in its own major version", module: "example.com/a/v2", version: "v2.1.0",
@@ -335,12 +335,17 @@ func TestPlanRaiseChoosesTheLowestVersionNoAdvisoryCovers(t *testing.T) {
 		{
 			name: "a path with no major suffix, patched only in a higher major version", module: "example.com/a", version: "v1.0.0",
 			advs:    []advisory{{ID: "A", Module: "example.com/a", Range: "< 2.0.0", Patched: "2.0.0"}},
-			unfixed: []string{"A (patched in v2.0.0, another major version)"},
+			unfixed: []string{"A (patched in v2.0.0, which this require line cannot move to)"},
 		},
 		{
-			name: "a version before the first major one does not move into it", module: "example.com/a", version: "v0.9.0",
-			advs:    []advisory{{ID: "A", Module: "example.com/a", Range: "< 1.0.0", Patched: "1.0.0"}},
-			unfixed: []string{"A (patched in v1.0.0, another major version)"},
+			name: "a version before the first major one moves into it, on the same module path", module: "example.com/a", version: "v0.9.0",
+			advs: []advisory{{ID: "A", Module: "example.com/a", Range: "< 1.0.0", Patched: "1.0.0"}},
+			to:   "v1.0.0", fixed: []string{"A"},
+		},
+		{
+			name: "a path with a major suffix does not move to the path of another major version", module: "example.com/a/v3", version: "v3.0.0",
+			advs:    []advisory{{ID: "A", Module: "example.com/a/v3", Range: "< 4.1.0", Patched: "4.1.0"}},
+			unfixed: []string{"A (patched in v4.1.0, which this require line cannot move to)"},
 		},
 		{
 			name: "a require that is already incompatible moves inside its major version", module: "example.com/a", version: "v2.1.0+incompatible",
@@ -350,7 +355,7 @@ func TestPlanRaiseChoosesTheLowestVersionNoAdvisoryCovers(t *testing.T) {
 		{
 			name: "a require that is already incompatible, patched only in a higher major version", module: "example.com/a", version: "v2.1.0+incompatible",
 			advs:    []advisory{{ID: "A", Module: "example.com/a", Range: "< 3.0.0", Patched: "3.0.0"}},
-			unfixed: []string{"A (patched in v3.0.0, another major version)"},
+			unfixed: []string{"A (patched in v3.0.0, which this require line cannot move to)"},
 		},
 		{
 			name: "a patch in the same major version wins over one in a higher major version", module: "example.com/a", version: "v1.0.0",
@@ -358,7 +363,7 @@ func TestPlanRaiseChoosesTheLowestVersionNoAdvisoryCovers(t *testing.T) {
 				{ID: "A", Module: "example.com/a", Range: "< 1.4.0", Patched: "1.4.0"},
 				{ID: "B", Module: "example.com/a", Range: "< 2.0.0", Patched: "2.0.0"},
 			},
-			to: "v1.4.0", fixed: []string{"A"}, unfixed: []string{"B (patched in v2.0.0, another major version)"},
+			to: "v1.4.0", fixed: []string{"A"}, unfixed: []string{"B (patched in v2.0.0, which this require line cannot move to)"},
 		},
 		{
 			name: "a pseudo-version below the patch", module: "example.com/a", version: "v0.0.0-20240101120000-abc123def456",

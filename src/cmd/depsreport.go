@@ -7,12 +7,10 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/wow-look-at-my/go-containers/set"
 	"github.com/wow-look-at-my/go-toolchain/src/logger"
-	"golang.org/x/mod/modfile"
 )
 
 // WaitWithProgress waits for the check to complete, showing progress if it takes too long.
@@ -106,29 +104,17 @@ func warnOutdatedDeps(deps []OutdatedDep) {
 	}
 }
 
-// shortenVersion shortens a pseudo-version for display
-func shortenVersion(v string) string {
-	parts := strings.Split(v, "-")
-	if len(parts) >= 3 {
-		hash := parts[len(parts)-1]
-		if len(hash) >= 7 {
-			return hash[:7]
-		}
-		return hash
-	}
-	return v
-}
-
-// WaitForOutdatedDeps waits for the dependency check to complete and prints results.
-// Dependencies from the same org/prefix as the current module are automatically updated.
-// Returns true if any dependencies were auto-updated (caller should rebuild).
-func WaitForOutdatedDeps(dc *DepChecker) bool {
+// WaitForOutdatedDeps waits for the dependency check to complete and warns
+// about what it found. It changes no file: each outdated dependency is a
+// warning, and so is each dependency the go command could not answer for.
+func WaitForOutdatedDeps(dc *DepChecker) {
 	if dc == nil {
-		return false
+		return
 	}
 	deps := dc.WaitWithProgress()
 	dc.mu.Lock()
 	checkErr := dc.err
+	failed := dc.failed
 	dc.mu.Unlock()
 
 	// Record to the pipeline timeline
@@ -138,73 +124,10 @@ func WaitForOutdatedDeps(dc *DepChecker) bool {
 	if checkErr != nil {
 		logger.Warn("⇒ dependency update check failed, so not every direct dependency was checked for a newer version: %v", checkErr)
 	}
-
-	// Get auto-update prefix from current module
-	autoUpdatePrefix := getAutoUpdatePrefix()
-
-	// Separate auto-update deps from manual deps
-	var toAutoUpdate, manual []OutdatedDep
-	for _, dep := range deps {
-		// A replace target is not raised by go get on the required module, so it stays a warning.
-		if autoUpdatePrefix != "" && dep.ReplaceOf == "" && strings.HasPrefix(dep.Path, autoUpdatePrefix) {
-			toAutoUpdate = append(toAutoUpdate, dep)
-		} else {
-			manual = append(manual, dep)
-		}
+	for _, f := range failed {
+		logger.Warn("⇒ dependency update check failed for %s, so it was not checked for a newer version: %s", f.Path, f.Err)
 	}
-
-	// Auto-update trusted dependencies
-	if len(toAutoUpdate) > 0 {
-		autoUpdateDeps(dc.root, toAutoUpdate)
-	}
-
-	// The rest stay as they are, and each is a warning.
-	warnOutdatedDeps(manual)
-
-	return len(toAutoUpdate) > 0
-}
-
-// getAutoUpdatePrefix returns the org prefix from the current module path.
-// e.g., "github.com/org/repo" -> "github.com/org/"
-// e.g., "gitlab.com/group/repo" -> "gitlab.com/group/"
-func getAutoUpdatePrefix() string {
-	data, err := os.ReadFile("go.mod")
-	if err != nil {
-		return ""
-	}
-
-	f, err := modfile.Parse("go.mod", data, nil)
-	if err != nil || f.Module == nil {
-		return ""
-	}
-
-	// Extract host + org: "host.com/org/repo" -> "host.com/org/"
-	parts := strings.Split(f.Module.Mod.Path, "/")
-	if len(parts) >= 2 {
-		return parts[0] + "/" + parts[1] + "/"
-	}
-	return ""
-}
-
-// autoUpdateDeps raises each dependency with the go command this binary links,
-// in the module under root, and tidies afterwards.
-func autoUpdateDeps(root string, deps []OutdatedDep) {
-	logger.Info("")
-	s := logStep("Auto-updating trusted dependencies")
-	s.noteOutput()
-	for _, dep := range deps {
-		current := shortenVersion(dep.Version)
-		update := shortenVersion(dep.Update)
-		logger.Info("    %s: %s -> %s", dep.Path, current, update)
-
-		if _, err := linkedGoOutputFunc(root, "get", "-u", dep.Path+"@latest"); err != nil {
-			logger.Warn("    WARNING: %s failed to update: %v", dep.Path, err)
-		}
-	}
-	if _, err := linkedGoOutputFunc(root, "mod", "tidy"); err != nil {
-		logger.Warn("    WARNING: go mod tidy after the update failed: %v", err)
-	}
-	s.done()
+	warnOutdatedDeps(deps)
 }
 
 // outdatedChecked holds the module roots this process checked, so a second pass over a module adds no second check.
@@ -223,7 +146,5 @@ func warnOutdatedDirectDeps(root string) {
 	}
 	outdatedChecked.Add(abs)
 	skip := func(path string) bool { return raisedByAdvisory.Contains(path) }
-	if WaitForOutdatedDeps(CheckOutdatedDeps(abs, skip)) {
-		logger.Info("")
-	}
+	WaitForOutdatedDeps(CheckOutdatedDeps(abs, skip))
 }

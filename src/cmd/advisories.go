@@ -290,6 +290,10 @@ func planRaise(mod, version string, advs []advisory) (raisePlan, error) {
 		if next == target {
 			break
 		}
+		// A line that is already incompatible stays so: the version it moves to keeps the suffix.
+		if semver.Build(target) == incompatibleBuild {
+			next += incompatibleBuild
+		}
 		target = next
 		plan.Fixed = append(plan.Fixed, ids...)
 	}
@@ -297,10 +301,13 @@ func planRaise(mod, version string, advs []advisory) (raisePlan, error) {
 		return plan, err
 	}
 	if target != current {
-		plan.To = goModVersion(mod, target)
+		plan.To = target
 	}
 	return plan, nil
 }
+
+// incompatibleBuild ends the version of a release above the first major version that a module path with no major suffix carries.
+const incompatibleBuild = "+incompatible"
 
 // nextPatched answers the highest usable patched version among the advisories
 // that cover target, and those advisories. It answers target when none moves
@@ -330,7 +337,7 @@ func nextPatched(mod, target string, advs []advisory) (string, []string, error) 
 // usablePatch reports whether a covers mod at target, and the patched version
 // mod can move to from there. The patched version is empty when the advisory
 // names none, when it is not above target. The patched version also is when
-// it is in another major version than target.
+// the require line of mod cannot carry it (pathCarries).
 func usablePatch(a advisory, mod, target string) (patched string, covers bool, err error) {
 	if a.Module != mod {
 		return "", false, nil
@@ -346,14 +353,14 @@ func usablePatch(a advisory, mod, target string) (patched string, covers bool, e
 	if err != nil {
 		return "", false, fmt.Errorf("%s in %s: patched version: %w", a.ID, mod, err)
 	}
-	if semver.Compare(patched, target) <= 0 || !sameMajor(target, patched) {
+	if semver.Compare(patched, target) <= 0 || !pathCarries(mod, target, patched) {
 		return "", true, nil
 	}
 	return patched, true, nil
 }
 
 // coveringAdvisories names the advisories that cover mod at target. An
-// advisory whose patched version sits in a higher major version is named with
+// advisory whose patched version the require line cannot carry is named with
 // that version.
 func coveringAdvisories(mod, target string, advs []advisory) ([]string, error) {
 	var ids []string
@@ -363,33 +370,30 @@ func coveringAdvisories(mod, target string, advs []advisory) ([]string, error) {
 			return nil, err
 		}
 		if covers {
-			ids = append(ids, a.ID+otherMajorNote(a, target))
+			ids = append(ids, a.ID+uncarriedPatchNote(a, mod, target))
 		}
 	}
 	return ids, nil
 }
 
-// otherMajorNote names the patched version of an advisory that covers target
-// when that version is in a higher major version than target.
-func otherMajorNote(a advisory, target string) string {
+// uncarriedPatchNote names the patched version of an advisory that covers
+// target when that version is above target and the require line cannot carry it.
+func uncarriedPatchNote(a advisory, mod, target string) string {
 	patched, err := canonicalVersion(a.Patched)
-	if err != nil || semver.Compare(patched, target) <= 0 || sameMajor(target, patched) {
+	if err != nil || semver.Compare(patched, target) <= 0 || pathCarries(mod, target, patched) {
 		return ""
 	}
-	return " (patched in " + patched + ", another major version)"
+	return " (patched in " + patched + ", which this require line cannot move to)"
 }
 
-// sameMajor reports whether a raise from version to patched stays in the
-// major version the require line is on.
-func sameMajor(version, patched string) bool {
-	return semver.Major(version) == semver.Major(patched)
-}
-
-// goModVersion spells version the way a require line of mod writes it.
-func goModVersion(mod, version string) string {
-	_, pathMajor, ok := module.SplitPathVersion(mod)
-	if ok && module.CheckPathMajor(version, pathMajor) != nil {
-		return version + "+incompatible"
+// pathCarries reports whether the require line of mod, now at version, can
+// carry patched. A module path carries the major versions its suffix names. A
+// path with no suffix carries the versions before the first major version and
+// that one, and a /vN path carries major version N.
+func pathCarries(mod, version, patched string) bool {
+	if semver.Build(version) == incompatibleBuild {
+		return semver.Major(patched) == semver.Major(version)
 	}
-	return version
+	_, pathMajor, ok := module.SplitPathVersion(mod)
+	return ok && module.CheckPathMajor(patched, pathMajor) == nil
 }

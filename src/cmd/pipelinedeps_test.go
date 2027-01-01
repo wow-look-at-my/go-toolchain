@@ -38,15 +38,15 @@ func stubDepRules(t *testing.T) *depRuleCalls {
 		calls.advisory++
 		return []advisory{{ID: "GHSA-pipe", Module: pipelineVulnModule, Range: "< 1.2.0", Patched: "1.2.0"}}, nil
 	}
-	latestVersionsFunc = func(_ string, queries []string) (map[string]string, error) {
+	latestVersionsFunc = func(_ string, queries []string) (map[string]moduleAnswer, error) {
 		calls.latest++
-		reported := map[string]string{}
+		reported := map[string]moduleAnswer{}
 		for _, query := range queries {
 			name, _, _ := strings.Cut(query, "@")
-			reported[name] = ""
+			reported[name] = moduleAnswer{}
 		}
 		if _, asked := reported[pipelineOldModule]; asked {
-			reported[pipelineOldModule] = "v1.9.0"
+			reported[pipelineOldModule] = moduleAnswer{Update: "v1.9.0"}
 		}
 		return reported, nil
 	}
@@ -148,6 +148,26 @@ func TestAnUnchangedTreeWithAnOutdatedDependencyWarnsAndSkipsTheTests(t *testing
 	assert.True(t, treeUnchanged, "nothing was raised, so the tree is still the one the last green run answered for")
 	assert.Equal(t, 0, *tests, "the unchanged tree skips the tests")
 	assert.Equal(t, 1, calls.advisory, "the advisory list is asked on the unchanged tree too")
+	assert.Equal(t, 1, calls.latest)
+	assert.Contains(t, warningTexts(), pipelineOldWarning)
+}
+
+func TestAnUnchangedTreeWithAnOutdatedDependencyOfTheSameOwnerLeavesGoModAsItIs(t *testing.T) {
+	t.Serial()
+	calls := rootPipelineFixture(t)
+	require.NoError(t, os.WriteFile("go.mod", []byte("module github.com/acme-fixture/app\n\ngo 1.21\n"), 0o644))
+	requireFixtureModules(t, pipelineOldModule)
+	before := goModText(t)
+	linked := stubLinkedGo(t, "")
+	treeUnchanged = true
+	mock, tests := testPassMockCounting()
+
+	require.NoError(t, runWithRunner(mock, nil))
+
+	assert.Equal(t, before, goModText(t), "no rule rewrote go.mod, so the tree is the one the last green run tested")
+	assert.Empty(t, *linked, "the outdated check starts no go command that raises a dependency")
+	assert.True(t, treeUnchanged)
+	assert.Equal(t, 0, *tests)
 	assert.Equal(t, 1, calls.latest)
 	assert.Contains(t, warningTexts(), pipelineOldWarning)
 }

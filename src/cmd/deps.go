@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 	"sync"
 	"time"
 
@@ -57,6 +56,22 @@ type DepChecker struct {
 	root         string        // directory of the go.mod the check reads
 	// skip names a module the run raised by itself, which the check leaves alone.
 	skip func(path string) bool
+	// failed holds each dependency the go command could not answer for.
+	failed []depFailure
+}
+
+// depFailure is a dependency the go command could not answer for, and what it said.
+type depFailure struct {
+	Path string
+	Err  string
+}
+
+// moduleAnswer is what the go command said about a module it was asked about.
+type moduleAnswer struct {
+	// Update is the newer version that exists, empty when the module is current.
+	Update string
+	// Err is the go command's error for this module, empty when it answered.
+	Err string
 }
 
 // CheckOutdatedDeps starts an async check of the direct dependencies of the
@@ -112,15 +127,17 @@ func (dc *DepChecker) run() {
 	dc.mu.Unlock()
 
 	var liveErr error
+	var failed []depFailure
 	if !canceled {
 		var live []OutdatedDep
-		live, liveErr = dc.checkLive(stale)
+		live, failed, liveErr = dc.checkLive(stale)
 		outdated = append(outdated, live...)
 	}
 	sort.Slice(outdated, func(i, j int) bool { return outdated[i].Path < outdated[j].Path })
 
 	dc.mu.Lock()
 	dc.results = outdated
+	dc.failed = failed
 	dc.err = liveErr
 	dc.checked = len(deps)
 	dc.done = true
@@ -161,9 +178,11 @@ func (dc *DepChecker) fromCache(deps []depInfo, now int64) (outdated []OutdatedD
 
 // checkLive asks the linked go command for the newest version of each stale
 // dependency, stores every answer in the cache, and returns the outdated ones.
-func (dc *DepChecker) checkLive(stale []depInfo) ([]OutdatedDep, error) {
+// A dependency the go command answered with an error, or did not report, is
+// returned as a failure and stored nowhere. The other answers stand.
+func (dc *DepChecker) checkLive(stale []depInfo) ([]OutdatedDep, []depFailure, error) {
 	if len(stale) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	paths := make([]string, 0, len(stale))
 	for _, dep := range stale {
@@ -172,46 +191,49 @@ func (dc *DepChecker) checkLive(stale []depInfo) ([]OutdatedDep, error) {
 	dc.mu.Lock()
 	dc.liveChecks += len(stale)
 	dc.mu.Unlock()
-	updates, err := latestVersionsFunc(dc.root, paths)
+	answers, err := latestVersionsFunc(dc.root, paths)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	now := time.Now().Unix()
 	var outdated []OutdatedDep
-	var unanswered []string
+	var failed []depFailure
 	for _, dep := range stale {
-		update, reported := updates[dep.Path]
+		answer, reported := answers[dep.Path]
 		if !reported {
+			answer.Err = "the go command reported nothing for it"
+		}
+		if answer.Err != "" {
 			// Nothing said this module is current, so the cache records nothing for it.
-			unanswered = append(unanswered, dep.Path)
+			failed = append(failed, depFailure{Path: dep.Path, Err: answer.Err})
 			continue
 		}
-		dc.cache.store(dep.Path, dep.Version, update, now)
-		if update != "" {
-			outdated = append(outdated, dep.outdated(update))
+		dc.cache.store(dep.Path, dep.Version, answer.Update, now)
+		if answer.Update != "" {
+			outdated = append(outdated, dep.outdated(answer.Update))
 		}
 	}
-	if len(unanswered) > 0 {
-		return outdated, fmt.Errorf("go list -m -u reported nothing for %s", strings.Join(unanswered, ", "))
-	}
-	return outdated, nil
+	return outdated, failed, nil
 }
 
-// latestVersionsFunc answers the newest version of each module that has one newer than the version the build uses.
+// latestVersionsFunc answers what the go command said about each module: its newer version, or its error.
 var latestVersionsFunc = latestVersions
 
 // latestVersions asks the linked go command, which reads each module's origin.
-func latestVersions(root string, paths []string) (map[string]string, error) {
-	out, err := linkedGoOutputFunc(root, append([]string{"list", "-m", "-u", "-json"}, paths...)...)
+// The -e flag keeps a module that fails in the answer, with its error, beside
+// the modules that did not fail.
+func latestVersions(root string, paths []string) (map[string]moduleAnswer, error) {
+	out, err := linkedGoOutputFunc(root, append([]string{"list", "-e", "-m", "-u", "-json"}, paths...)...)
 	if err != nil {
 		return nil, err
 	}
 	return parseModuleUpdates(out)
 }
 
-// parseModuleUpdates reads the JSON stream go list -m -u -json prints.
-func parseModuleUpdates(out []byte) (map[string]string, error) {
-	updates := map[string]string{}
+// parseModuleUpdates reads the JSON stream go list -m -u -json prints. It
+// fails only on a stream it cannot read: a module's own error is that module's answer.
+func parseModuleUpdates(out []byte) (map[string]moduleAnswer, error) {
+	answers := map[string]moduleAnswer{}
 	dec := json.NewDecoder(bytes.NewReader(out))
 	for dec.More() {
 		var m struct {
@@ -222,16 +244,16 @@ func parseModuleUpdates(out []byte) (map[string]string, error) {
 		if err := dec.Decode(&m); err != nil {
 			return nil, fmt.Errorf("reading go list -m -u: %w", err)
 		}
-		if m.Error != nil {
-			return nil, fmt.Errorf("go list -m -u %s: %s", m.Path, m.Error.Err)
-		}
-		// A module the go command reported with no update is in the answer with an empty version.
-		updates[m.Path] = ""
+		var answer moduleAnswer
 		if m.Update != nil {
-			updates[m.Path] = m.Update.Version
+			answer.Update = m.Update.Version
 		}
+		if m.Error != nil {
+			answer = moduleAnswer{Err: m.Error.Err}
+		}
+		answers[m.Path] = answer
 	}
-	return updates, nil
+	return answers, nil
 }
 
 // depInfo is a module version the build compiles for a direct require line.

@@ -2,6 +2,8 @@ package cmd
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -67,16 +69,16 @@ func outdatedFixtureOf(t *testing.T, goMod string, answers map[string]string, li
 	root = writeOrgPinFiles(t, map[string]string{"go.mod": goMod})
 	asked = &[][]string{}
 	old := latestVersionsFunc
-	latestVersionsFunc = func(dir string, paths []string) (map[string]string, error) {
+	latestVersionsFunc = func(dir string, paths []string) (map[string]moduleAnswer, error) {
 		*asked = append(*asked, append([]string{}, paths...))
 		if liveErr != nil {
 			return nil, liveErr
 		}
 		// Every module asked about is reported, with its newer version when answers names one.
-		reported := map[string]string{}
+		reported := map[string]moduleAnswer{}
 		for _, query := range paths {
 			name, _, _ := strings.Cut(query, "@")
-			reported[name] = answers[name]
+			reported[name] = moduleAnswer{Update: answers[name]}
 		}
 		return reported, nil
 	}
@@ -219,8 +221,92 @@ func TestParseModuleUpdatesReadsTheStream(t *testing.T) {
 	updates, err := parseModuleUpdates([]byte(out))
 
 	require.NoError(t, err)
-	assert.Equal(t, map[string]string{"example.com/a": "v1.2.0", "example.com/b": ""}, updates, "a module reported with no update is in the answer")
+	assert.Equal(t, map[string]moduleAnswer{"example.com/a": {Update: "v1.2.0"}, "example.com/b": {}}, updates, "a module reported with no update is in the answer")
 }
+
+func TestParseModuleUpdatesFailsOnAStreamItCannotRead(t *testing.T) {
+	t.Serial()
+	_, err := parseModuleUpdates([]byte(`{"Path":"example.com/a"} not json`))
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "reading go list -m -u")
+}
+
+// sameOwnerGoMod requires a module under the host and owner of the module itself.
+const sameOwnerGoMod = `module github.com/acme-fixture/app
+
+go 1.27
+
+require github.com/acme-fixture/lib v1.0.0
+`
+
+func TestAnOutdatedDepUnderTheModulesOwnOwnerIsAWarningAndGoModStays(t *testing.T) {
+	t.Serial()
+	root, asked := outdatedFixtureOf(t, sameOwnerGoMod, map[string]string{"github.com/acme-fixture/lib": "v1.3.0"}, nil)
+	linked := stubLinkedGo(t, "")
+
+	WaitForOutdatedDeps(CheckOutdatedDeps(root, nil))
+
+	require.Equal(t, [][]string{{"github.com/acme-fixture/lib"}}, *asked)
+	assert.Equal(t, int64(1), logger.WarnCount())
+	assert.Contains(t, warningTexts(), "outdated dependency: github.com/acme-fixture/lib is required at v1.0.0, and the newest version is v1.3.0")
+	assert.Empty(t, *linked, "the check starts no go command that rewrites go.mod")
+	data, err := os.ReadFile(filepath.Join(root, "go.mod"))
+	require.NoError(t, err)
+	assert.Equal(t, sameOwnerGoMod, string(data), "the outdated check leaves go.mod as it is")
+}
+
+func TestAModuleThatFailsIsItsOwnWarningAndTheOthersStand(t *testing.T) {
+	t.Serial()
+	root, _ := outdatedFixtureOf(t, threeDirectGoMod, nil, nil)
+	var asked [][]string
+	latestVersionsFunc = func(dir string, paths []string) (map[string]moduleAnswer, error) {
+		asked = append(asked, append([]string{}, paths...))
+		return map[string]moduleAnswer{
+			"example.com/direct-a": {Update: "v1.2.0"},
+			"example.com/direct-b": {Update: "v2.0.0"},
+			"example.com/direct-c": {Err: "unknown revision v1.0.0"},
+		}, nil
+	}
+
+	WaitForOutdatedDeps(CheckOutdatedDeps(root, nil))
+
+	assert.Equal(t, int64(3), logger.WarnCount(), "two outdated dependencies and the one that failed are a warning each")
+	texts := warningTexts()
+	assert.Contains(t, texts, "example.com/direct-a is required at v1.0.0, and the newest version is v1.2.0")
+	assert.Contains(t, texts, "example.com/direct-b is required at v1.4.0, and the newest version is v2.0.0")
+	assert.Contains(t, texts, "dependency update check failed for example.com/direct-c, so it was not checked for a newer version: unknown revision v1.0.0")
+	cache, err := openDepsCache()
+	require.NoError(t, err)
+	update, _, found := cache.lookup("example.com/direct-a", "v1.0.0")
+	assert.True(t, found)
+	assert.Equal(t, "v1.2.0", update)
+	update, _, found = cache.lookup("example.com/direct-b", "v1.4.0")
+	assert.True(t, found)
+	assert.Equal(t, "v2.0.0", update)
+	_, _, found = cache.lookup("example.com/direct-c", "v1.0.0")
+	assert.False(t, found, "the module that failed is recorded nowhere")
+	cache.close()
+
+	logger.ResetWarnCount()
+	WaitForOutdatedDeps(CheckOutdatedDeps(root, nil))
+
+	require.Len(t, asked, 2)
+	assert.Equal(t, []string{"example.com/direct-c"}, asked[1], "only the module that failed is asked about again")
+	assert.Equal(t, int64(3), logger.WarnCount(), "the cached answers are still warnings beside the failure")
+}
+
+// threeDirectGoMod requires direct dependencies.
+const threeDirectGoMod = `module example.com/m
+
+go 1.27
+
+require (
+	example.com/direct-a v1.0.0
+	example.com/direct-b v1.4.0
+	example.com/direct-c v1.0.0
+)
+`
 
 func TestAnExpiredUpToDateAnswerIsCheckedAgain(t *testing.T) {
 	t.Serial()
@@ -249,15 +335,15 @@ func TestAModuleTheGoCommandDidNotReportIsNotCachedAsCurrent(t *testing.T) {
 	t.Serial()
 	root, _ := outdatedFixture(t, nil, nil)
 	var asked [][]string
-	latestVersionsFunc = func(dir string, paths []string) (map[string]string, error) {
+	latestVersionsFunc = func(dir string, paths []string) (map[string]moduleAnswer, error) {
 		asked = append(asked, append([]string{}, paths...))
-		return map[string]string{"example.com/direct-a": ""}, nil
+		return map[string]moduleAnswer{"example.com/direct-a": {}}, nil
 	}
 
 	WaitForOutdatedDeps(CheckOutdatedDeps(root, nil))
 
 	assert.Equal(t, int64(1), logger.WarnCount())
-	assert.Contains(t, warningTexts(), "reported nothing for example.com/direct-b")
+	assert.Contains(t, warningTexts(), "dependency update check failed for example.com/direct-b, so it was not checked for a newer version: the go command reported nothing for it")
 	cache, err := openDepsCache()
 	require.NoError(t, err)
 	_, _, found := cache.lookup("example.com/direct-b", "v1.4.0")
@@ -287,13 +373,19 @@ func TestLatestVersionsFailsWhenTheLinkedGoCommandFails(t *testing.T) {
 	assert.Contains(t, err.Error(), "exit status 1")
 }
 
-func TestParseModuleUpdatesNamesAModuleThatFailed(t *testing.T) {
+func TestParseModuleUpdatesKeepsAModulesErrorBesideTheOtherAnswers(t *testing.T) {
 	t.Serial()
-	_, err := parseModuleUpdates([]byte(`{"Path":"example.com/a","Error":{"Err":"unknown revision"}}`))
+	out := `{"Path":"example.com/a","Error":{"Err":"unknown revision"}}
+{"Path":"example.com/b","Version":"v1.0.0","Update":{"Version":"v1.1.0"}}
+`
 
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "example.com/a")
-	assert.Contains(t, err.Error(), "unknown revision")
+	answers, err := parseModuleUpdates([]byte(out))
+
+	require.NoError(t, err)
+	assert.Equal(t, map[string]moduleAnswer{
+		"example.com/a": {Err: "unknown revision"},
+		"example.com/b": {Update: "v1.1.0"},
+	}, answers)
 }
 
 // stubLinkedGo records each go command line the code under test starts.
@@ -316,20 +408,8 @@ func TestLatestVersionsAsksTheLinkedGoCommand(t *testing.T) {
 	updates, err := latestVersions("/module", []string{"example.com/a", "example.com/b"})
 
 	require.NoError(t, err)
-	assert.Equal(t, map[string]string{"example.com/a": "v1.2.0"}, updates)
-	assert.Equal(t, [][]string{{"/module", "list", "-m", "-u", "-json", "example.com/a", "example.com/b"}}, *calls)
-}
-
-func TestAutoUpdateDepsRaisesWithTheLinkedGoCommand(t *testing.T) {
-	t.Serial()
-	calls := stubLinkedGo(t, "")
-
-	autoUpdateDeps("/module", []OutdatedDep{{Path: "example.com/a", Version: "v1.0.0", Update: "v1.2.0"}})
-
-	assert.Equal(t, [][]string{
-		{"/module", "get", "-u", "example.com/a@latest"},
-		{"/module", "mod", "tidy"},
-	}, *calls)
+	assert.Equal(t, map[string]moduleAnswer{"example.com/a": {Update: "v1.2.0"}}, updates)
+	assert.Equal(t, [][]string{{"/module", "list", "-e", "-m", "-u", "-json", "example.com/a", "example.com/b"}}, *calls, "-e keeps a module that fails in the answer")
 }
 
 func TestLinkedGoOutputFailsWithNoLinkSetUp(t *testing.T) {

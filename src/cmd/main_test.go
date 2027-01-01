@@ -27,11 +27,11 @@ func TestMain(m *testing.M) {
 }
 
 // reportNoUpdates answers every module asked about as reported with no update.
-func reportNoUpdates(_ string, paths []string) (map[string]string, error) {
-	answer := map[string]string{}
+func reportNoUpdates(_ string, paths []string) (map[string]moduleAnswer, error) {
+	answer := map[string]moduleAnswer{}
 	for _, query := range paths {
 		name, _, _ := strings.Cut(query, "@")
-		answer[name] = ""
+		answer[name] = moduleAnswer{}
 	}
 	return answer, nil
 }
