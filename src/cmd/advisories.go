@@ -302,10 +302,11 @@ func planRaise(mod, version string, advs []advisory) (raisePlan, error) {
 	return plan, nil
 }
 
-// nextPatched answers the highest patched version among the advisories that
-// cover target, and those advisories. It answers target when none moves it.
+// nextPatched answers the highest usable patched version among the advisories
+// that cover target, and those advisories. It answers target when none moves
+// it. usablePatch alone decides that a patched version is above target.
 func nextPatched(mod, target string, advs []advisory) (string, []string, error) {
-	next := target
+	highest := ""
 	var ids []string
 	for _, a := range advs {
 		patched, covers, err := usablePatch(a, mod, target)
@@ -316,11 +317,14 @@ func nextPatched(mod, target string, advs []advisory) (string, []string, error) 
 			continue
 		}
 		ids = append(ids, a.ID)
-		if semver.Compare(patched, next) > 0 {
-			next = patched
+		if highest == "" || semver.Compare(patched, highest) > 0 {
+			highest = patched
 		}
 	}
-	return next, ids, nil
+	if highest == "" {
+		return target, nil, nil
+	}
+	return highest, ids, nil
 }
 
 // usablePatch reports whether a covers mod at target, and the patched version

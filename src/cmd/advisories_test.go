@@ -265,8 +265,49 @@ func TestPlanRaiseChoosesTheLowestVersionNoAdvisoryCovers(t *testing.T) {
 			to: "v1.3.5", fixed: []string{"A", "B"},
 		},
 		{
-			name: "no downgrade", module: "example.com/a", version: "v1.5.0",
+			name: "a version above the vulnerable range is not covered", module: "example.com/a", version: "v1.5.0",
 			advs: []advisory{{ID: "A", Module: "example.com/a", Range: "< 1.2.0", Patched: "1.2.0"}},
+		},
+		{
+			name: "no downgrade: a covering advisory patched below the required version moves nothing", module: "example.com/a", version: "v1.5.0",
+			advs:    []advisory{{ID: "A", Module: "example.com/a", Range: ">= 1.4.0, < 1.6.0", Patched: "1.2.0"}},
+			unfixed: []string{"A"},
+		},
+		{
+			name: "a covering advisory patched at the required version is reported and moves nothing", module: "example.com/a", version: "v1.5.0",
+			advs:    []advisory{{ID: "A", Module: "example.com/a", Range: ">= 1.4.0, < 1.6.0", Patched: "1.5.0"}},
+			unfixed: []string{"A"},
+		},
+		{
+			name: "no downgrade: beside an advisory that raises, one patched below the required version fixes nothing", module: "example.com/a", version: "v1.5.0",
+			advs: []advisory{
+				{ID: "A", Module: "example.com/a", Range: ">= 1.4.0, < 1.6.0", Patched: "1.2.0"},
+				{ID: "B", Module: "example.com/a", Range: "< 1.6.0", Patched: "1.7.0"},
+			},
+			to: "v1.7.0", fixed: []string{"B"},
+		},
+		{
+			name: "a range of a single version covers that version", module: "example.com/a", version: "v1.3.0",
+			advs: []advisory{{ID: "A", Module: "example.com/a", Range: "= 1.3.0", Patched: "1.3.1"}},
+			to:   "v1.3.1", fixed: []string{"A"},
+		},
+		{
+			name: "a range of a single version does not cover the next one", module: "example.com/a", version: "v1.3.1",
+			advs: []advisory{{ID: "A", Module: "example.com/a", Range: "= 1.3.0", Patched: "1.3.2"}},
+		},
+		{
+			name: "an exclusive lower bound does not cover the bound itself", module: "example.com/a", version: "v1.0.0",
+			advs: []advisory{{ID: "A", Module: "example.com/a", Range: "> 1.0.0, < 1.5.0", Patched: "1.5.0"}},
+		},
+		{
+			name: "an exclusive lower bound covers the version above it", module: "example.com/a", version: "v1.0.1",
+			advs: []advisory{{ID: "A", Module: "example.com/a", Range: "> 1.0.0, < 1.5.0", Patched: "1.5.0"}},
+			to:   "v1.5.0", fixed: []string{"A"},
+		},
+		{
+			name: "an inclusive upper bound covers the bound itself", module: "example.com/a", version: "v1.8.0",
+			advs: []advisory{{ID: "A", Module: "example.com/a", Range: "<= 1.8.0", Patched: "1.8.1"}},
+			to:   "v1.8.1", fixed: []string{"A"},
 		},
 		{
 			name: "already patched is left alone", module: "example.com/a", version: "v1.20.2",
