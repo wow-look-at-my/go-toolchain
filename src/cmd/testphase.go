@@ -43,6 +43,10 @@ func RunTestsWithCoverage(r runner.CommandRunner, quiet bool) (bool, *gotest.Tes
 	if err := checkSubmodulesForward(r, moduleRoot()); err != nil {
 		return false, nil, err
 	}
+	// Ahead of go mod tidy, which resolves each raise and writes go.sum.
+	if err := raiseVulnerableDeps(moduleRoot()); err != nil {
+		return false, nil, err
+	}
 
 	// Handle vanity-URL modules: inject replace directives for unreachable hosts
 	vanity, vanityErr := injectVanityReplaces()
@@ -56,6 +60,11 @@ func RunTestsWithCoverage(r runner.CommandRunner, quiet bool) (bool, *gotest.Tes
 
 	if err := runModTidy(r, quiet); err != nil {
 		return false, nil, err
+	}
+
+	// After go mod tidy, so the module graph the check reads is resolved.
+	if !quiet {
+		warnOutdatedDirectDeps(moduleRoot())
 	}
 
 	if needsGenerate() {

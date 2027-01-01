@@ -255,7 +255,7 @@ func insideWorkspace() bool {
 // scanning while its builds stay green. A repository that genuinely must build a
 // module outside its checkout gets a loud failure telling it so, never silence.
 func maybeSubmitDeps() error {
-	if os.Getenv("CI") == "" || os.Getenv("GITHUB_REPOSITORY") == "" || os.Getenv("GITHUB_SHA") == "" {
+	if !inSnapshotRun() {
 		return nil
 	}
 	if !insideWorkspace() {
@@ -278,4 +278,10 @@ func maybeSubmitDeps() error {
 		return fmt.Errorf("dependency snapshot failed: %w", err)
 	}
 	return postDepSnapshot(snapshot)
+}
+
+// inSnapshotRun reports whether this run is a CI build of a repository at a
+// commit, which is the run that submits a snapshot.
+func inSnapshotRun() bool {
+	return os.Getenv("CI") != "" && os.Getenv("GITHUB_REPOSITORY") != "" && os.Getenv("GITHUB_SHA") != ""
 }

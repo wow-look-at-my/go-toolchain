@@ -3,14 +3,12 @@
 package cmd
 
 import (
-	"context"
+	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
+	"sort"
 	"sync"
 	"time"
 
@@ -35,6 +33,10 @@ type OutdatedDep struct {
 	Path    string // module path
 	Version string // current version
 	Update  string // available update version
+	// ReplaceOf is the required module a replace line swaps for Path, empty for a required module.
+	ReplaceOf string
+	// ReplaceLine is the go.mod line of that replace.
+	ReplaceLine int
 }
 
 // DepChecker handles async dependency checking with caching
@@ -51,13 +53,35 @@ type DepChecker struct {
 	listDepsTime time.Duration // time spent listing direct deps
 	liveChecks   int           // number of live (non-cached) checks performed
 	start        time.Time     // when the check was started (for timeline)
+	root         string        // directory of the go.mod the check reads
+	// skip names a module the run raised by itself, which the check leaves alone.
+	skip func(path string) bool
+	// failed holds each dependency the go command could not answer for.
+	failed []depFailure
 }
 
-// CheckOutdatedDeps starts an async check and returns a DepChecker to poll for progress.
-func CheckOutdatedDeps() *DepChecker {
+// depFailure is a dependency the go command could not answer for, and what it said.
+type depFailure struct {
+	Path string
+	Err  string
+}
+
+// moduleAnswer is what the go command said about a module it was asked about.
+type moduleAnswer struct {
+	// Update is the newer version that exists, empty when the module is current.
+	Update string
+	// Err is the go command's error for this module, empty when it answered.
+	Err string
+}
+
+// CheckOutdatedDeps starts an async check of the direct dependencies of the
+// go.mod under root and returns a DepChecker to poll for progress.
+func CheckOutdatedDeps(root string, skip func(path string) bool) *DepChecker {
 	dc := &DepChecker{
 		doneCh: make(chan struct{}),
 		start:  time.Now(),
+		root:   root,
+		skip:   skip,
 	}
 
 	go dc.run()
@@ -81,7 +105,7 @@ func (dc *DepChecker) run() {
 
 	// Get list of direct dependencies
 	listStart := time.Now()
-	deps, err := listDirectDeps()
+	deps, err := listDirectDeps(dc.root)
 	dc.mu.Lock()
 	dc.listDepsTime = time.Since(listStart)
 	dc.mu.Unlock()
@@ -92,162 +116,167 @@ func (dc *DepChecker) run() {
 		dc.mu.Unlock()
 		return
 	}
+	deps = dc.withoutSkipped(deps)
 
+	// The cache answers what it can. One go list answers the rest.
+	outdated, stale := dc.fromCache(deps, time.Now().Unix())
 	dc.mu.Lock()
 	dc.total = len(deps)
+	dc.checked = len(deps) - len(stale)
+	canceled := dc.canceled
 	dc.mu.Unlock()
 
-	// Check each dependency
-	var outdated []OutdatedDep
-	for _, dep := range deps {
-		dc.mu.Lock()
-		if dc.canceled {
-			dc.mu.Unlock()
-			break
-		}
-		dc.checked++
-		dc.mu.Unlock()
-
-		// Only check pseudo-versions
-		if !looksLikeGitVersion(dep.Version) {
-			continue
-		}
-
-		update, needsUpdate, err := dc.checkDep(dep.Path, dep.Version)
-		if err != nil {
-			continue // Skip on error, don't fail the whole check
-		}
-
-		if needsUpdate {
-			outdated = append(outdated, OutdatedDep{
-				Path:    dep.Path,
-				Version: dep.Version,
-				Update:  update,
-			})
-		}
+	var liveErr error
+	var failed []depFailure
+	if !canceled {
+		var live []OutdatedDep
+		live, failed, liveErr = dc.checkLive(stale)
+		outdated = append(outdated, live...)
 	}
+	sort.Slice(outdated, func(i, j int) bool { return outdated[i].Path < outdated[j].Path })
 
 	dc.mu.Lock()
 	dc.results = outdated
+	dc.failed = failed
+	dc.err = liveErr
+	dc.checked = len(deps)
 	dc.done = true
 	dc.mu.Unlock()
 }
 
-// checkDep checks if a dependency has an update, using cache when valid
-func (dc *DepChecker) checkDep(path, version string) (update string, needsUpdate bool, err error) {
-	now := time.Now().Unix()
-
-	// Check the cache before asking the proxy
-	if cachedUpdate, checkedAt, found := dc.cache.lookup(path, version); found {
-		if cachedUpdate != "" {
-			// Cached as outdated - return immediately (no expiry for outdated)
-			return cachedUpdate, true, nil
-		}
-		// Cached as up-to-date - check if still fresh
-		if now-checkedAt < int64(upToDateCacheDuration.Seconds()) {
-			return "", false, nil
+// withoutSkipped drops the dependencies the run raised by itself.
+func (dc *DepChecker) withoutSkipped(deps []depInfo) []depInfo {
+	if dc.skip == nil {
+		return deps
+	}
+	var kept []depInfo
+	for _, dep := range deps {
+		if !dc.skip(dep.Path) {
+			kept = append(kept, dep)
 		}
 	}
+	return kept
+}
 
-	// Cache miss or expired - check live
+// fromCache splits deps into the ones the cache knows to be outdated and the
+// ones it has no fresh answer for. An outdated answer never expires. An
+// up-to-date one holds for upToDateCacheDuration.
+func (dc *DepChecker) fromCache(deps []depInfo, now int64) (outdated []OutdatedDep, stale []depInfo) {
+	for _, dep := range deps {
+		update, checkedAt, found := dc.cache.lookup(dep.Path, dep.Version)
+		if found && update != "" {
+			outdated = append(outdated, dep.outdated(update))
+			continue
+		}
+		if found && now-checkedAt < int64(upToDateCacheDuration.Seconds()) {
+			continue
+		}
+		stale = append(stale, dep)
+	}
+	return outdated, stale
+}
+
+// checkLive asks the linked go command for the newest version of each stale
+// dependency, stores every answer in the cache, and returns the outdated ones.
+// A dependency the go command answered with an error, or did not report, is
+// returned as a failure and stored nowhere. The other answers stand.
+func (dc *DepChecker) checkLive(stale []depInfo) ([]OutdatedDep, []depFailure, error) {
+	if len(stale) == 0 {
+		return nil, nil, nil
+	}
+	paths := make([]string, 0, len(stale))
+	for _, dep := range stale {
+		paths = append(paths, dep.query())
+	}
 	dc.mu.Lock()
-	dc.liveChecks++
+	dc.liveChecks += len(stale)
 	dc.mu.Unlock()
-	update, needsUpdate, err = checkDepLive(path)
+	answers, err := latestVersionsFunc(dc.root, paths)
 	if err != nil {
-		return "", false, err
+		return nil, nil, err
 	}
-
-	// Update cache (update is "" when up-to-date)
-	dc.cache.store(path, version, update, now)
-
-	return update, needsUpdate, nil
-}
-
-// checkDepLive queries the Go module proxy for a module's latest version.
-// It uses a direct HTTP request to the GOPROXY instead of shelling out to
-// "go list -m -u" which can be unreliable and slow in CI environments.
-func checkDepLive(path string) (update string, needsUpdate bool, err error) {
-	proxy := os.Getenv("GOPROXY")
-	// GOPROXY can be a comma-separated list; use the leading proxy entry (skip "direct"/"off")
-	var found string
-	for _, entry := range strings.FieldsFunc(proxy, func(r rune) bool { return r == ',' || r == '|' }) {
-		entry = strings.TrimSpace(entry)
-		if entry != "" && entry != "off" && entry != "direct" {
-			found = entry
-			break
+	now := time.Now().Unix()
+	var outdated []OutdatedDep
+	var failed []depFailure
+	for _, dep := range stale {
+		answer, reported := answers[dep.Path]
+		if !reported {
+			answer.Err = "the go command reported nothing for it"
+		}
+		if answer.Err != "" {
+			// Nothing said this module is current, so the cache records nothing for it.
+			failed = append(failed, depFailure{Path: dep.Path, Err: answer.Err})
+			continue
+		}
+		dc.cache.store(dep.Path, dep.Version, answer.Update, now)
+		if answer.Update != "" {
+			outdated = append(outdated, dep.outdated(answer.Update))
 		}
 	}
-	if found == "" {
-		return "", false, fmt.Errorf("no usable proxy in GOPROXY=%q", os.Getenv("GOPROXY"))
-	}
-	proxy = found
-
-	// Ensure proxy URL has a scheme
-	if !strings.HasPrefix(proxy, "http://") && !strings.HasPrefix(proxy, "https://") {
-		proxy = "https://" + proxy
-	}
-
-	// Query $GOPROXY/<module>/@latest; escapePath case-encodes the module path.
-	escapedPath, err := escapePath(path)
-	if err != nil {
-		return "", false, err
-	}
-	url := proxy + "/" + escapedPath + "/@latest"
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
-	if err != nil {
-		return "", false, err
-	}
-
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return "", false, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != 200 {
-		return "", false, fmt.Errorf("proxy returned %d for %s", resp.StatusCode, path)
-	}
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return "", false, err
-	}
-
-	var info struct {
-		Version string `json:"Version"`
-	}
-	if err := json.Unmarshal(body, &info); err != nil {
-		return "", false, err
-	}
-
-	if info.Version != "" {
-		return info.Version, true, nil
-	}
-	return "", false, nil
+	return outdated, failed, nil
 }
 
-// escapePath converts a module path to its case-encoded form for proxy URLs.
-// Upper-case letters are replaced with '!' followed by the lower-case letter.
-func escapePath(path string) (string, error) {
-	var b strings.Builder
-	for _, r := range path {
-		if r >= 'A' && r <= 'Z' {
-			b.WriteByte('!')
-			b.WriteRune(r + ('a' - 'A'))
-		} else {
-			b.WriteRune(r)
+// latestVersionsFunc answers what the go command said about each module: its newer version, or its error.
+var latestVersionsFunc = latestVersions
+
+// latestVersions asks the linked go command, which reads each module's origin.
+// The -e flag keeps a module that fails in the answer, with its error, beside
+// the modules that did not fail.
+func latestVersions(root string, paths []string) (map[string]moduleAnswer, error) {
+	out, err := linkedGoOutputFunc(root, append([]string{"list", "-e", "-m", "-u", "-json"}, paths...)...)
+	if err != nil {
+		return nil, err
+	}
+	return parseModuleUpdates(out)
+}
+
+// parseModuleUpdates reads the JSON stream go list -m -u -json prints. It
+// fails only on a stream it cannot read: a module's own error is that module's answer.
+func parseModuleUpdates(out []byte) (map[string]moduleAnswer, error) {
+	answers := map[string]moduleAnswer{}
+	dec := json.NewDecoder(bytes.NewReader(out))
+	for dec.More() {
+		var m struct {
+			Path   string
+			Update *struct{ Version string }
+			Error  *struct{ Err string }
 		}
+		if err := dec.Decode(&m); err != nil {
+			return nil, fmt.Errorf("reading go list -m -u: %w", err)
+		}
+		var answer moduleAnswer
+		if m.Update != nil {
+			answer.Update = m.Update.Version
+		}
+		if m.Error != nil {
+			answer = moduleAnswer{Err: m.Error.Err}
+		}
+		answers[m.Path] = answer
 	}
-	return b.String(), nil
+	return answers, nil
 }
 
+// depInfo is a module version the build compiles for a direct require line.
 type depInfo struct {
 	Path    string
 	Version string
+	// ReplaceOf is the required module a replace line swaps for Path, empty for the required module itself.
+	ReplaceOf string
+	// ReplaceLine is the go.mod line of that replace.
+	ReplaceLine int
+}
+
+// query is how go list is asked about the dependency.
+func (d depInfo) query() string {
+	if d.ReplaceOf == "" {
+		return d.Path
+	}
+	return d.Path + "@" + d.Version
+}
+
+// outdated is the dependency with the newer version that exists.
+func (d depInfo) outdated(update string) OutdatedDep {
+	return OutdatedDep{Path: d.Path, Version: d.Version, Update: update, ReplaceOf: d.ReplaceOf, ReplaceLine: d.ReplaceLine}
 }
 
 // findGoMod walks up from the current directory to find go.mod.
@@ -269,17 +298,18 @@ func findGoMod() string {
 	}
 }
 
-// listDirectDeps returns all direct (non-indirect) dependencies by parsing
-// go.mod directly, avoiding the expensive `go list -m -json all` which forces
-// full module graph resolution (~60s on cold cache).
-func listDirectDeps() ([]depInfo, error) {
-	goModPath := findGoMod()
+// listDirectDeps returns, for each line the go.mod under root requires with no
+// indirect mark, the module version the build compiles for it (builtModule).
+// This also covers the required module, or the target of the replace that
+// applies to it.
+func listDirectDeps(root string) ([]depInfo, error) {
+	goModPath := filepath.Join(root, "go.mod")
 	data, err := os.ReadFile(goModPath)
 	if err != nil {
 		return nil, err
 	}
 
-	f, err := modfile.Parse("go.mod", data, nil)
+	f, err := modfile.Parse(goModPath, data, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -289,33 +319,17 @@ func listDirectDeps() ([]depInfo, error) {
 		if req.Indirect {
 			continue
 		}
-		deps = append(deps, depInfo{
-			Path:    req.Mod.Path,
-			Version: req.Mod.Version,
-		})
+		built, replaceLine, ok := builtModule(f, req)
+		if !ok {
+			continue
+		}
+		dep := depInfo{Path: built.Path, Version: built.Version}
+		if replaceLine != 0 {
+			dep.ReplaceOf, dep.ReplaceLine = req.Mod.Path, replaceLine
+		}
+		deps = append(deps, dep)
 	}
 	return deps, nil
-}
-
-// looksLikeGitVersion returns true if the version appears to be a pseudo-version
-func looksLikeGitVersion(version string) bool {
-	parts := strings.Split(version, "-")
-	if len(parts) < 3 {
-		return false
-	}
-
-	// Check whether the trailing part looks like a short commit hash
-	lastPart := parts[len(parts)-1]
-	return len(lastPart) == 12 && isHex(lastPart)
-}
-
-func isHex(s string) bool {
-	for _, c := range s {
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
-			return false
-		}
-	}
-	return true
 }
 
 // Progress returns current check progress (checked, total)

@@ -18,7 +18,7 @@ A GitHub Action and CLI that builds Go projects with test coverage enforcement. 
 - See [docs/VET.md](docs/VET.md).
 - **Comment scan** — runs slopfix's own fix over the tree: an overlong comment and a number in a comment. This also covers a missing file header and every other slopfix rule. It runs beside the dependency work and lands ahead of vet. slopfix owns each rule, the walk and the repair. See [docs/COMMENT-SCAN.md](docs/COMMENT-SCAN.md).
 - **Go generate** — detects and runs `//go:generate` directives with hash-based approval.
-- **Dependency handling** — reports outdated dependencies, and submits a dependency snapshot. A `github.com/wow-look-at-my/` dependency carries no version this repo records. The `cmd/go` in gosmopolitan resolves it to the head of a branch, so the token on its go.mod line is a placeholder. A frozen one is rewritten to the placeholder ([docs/ORG-PINS.md](docs/ORG-PINS.md)).
+- **Dependency handling** — raises a dependency past a published advisory to its lowest patched version, warns once for each outdated direct dependency. It submits a dependency snapshot ([docs/CMD.md](docs/CMD.md#what-the-pipeline-does-about-a-dependencys-version)). A `github.com/wow-look-at-my/` dependency carries no version this repo records. The `cmd/go` in gosmopolitan resolves it to the head of a branch, so the token on its go.mod line is a placeholder. A frozen one is rewritten to the placeholder ([docs/ORG-PINS.md](docs/ORG-PINS.md)).
 - **Fork mark** — writes `godebug requires-go-toolchain=1` into `go.mod`, so an upstream `go build` or `go test` fails in the module by name. This binary under the name `go` refuses `go test` there too: only `go-toolchain` runs the tests. See [docs/FORK-MARK.md](docs/FORK-MARK.md).
 - **Dependency graph submission** — submits a dependency snapshot to GitHub in CI, feeding the repo's dependency graph. No opt-out. A failed submission fails the build.
 - **Automatic GOMEMLIMIT** — the compiler's runtime caps every binary's Go heap at the container's cgroup limit instead of being OOM-killed. `GOMEMLIMIT=off` opts out at run time.
@@ -212,6 +212,7 @@ Debug output goes to stderr and info to stdout. Warnings and errors become `::wa
 - [docs/BUILD-OUTPUTS.md](docs/BUILD-OUTPUTS.md) — when `build/` artifacts are deleted
 - [docs/ACTION.md](docs/ACTION.md) — the composite GitHub Action
 - [docs/ORG-PINS.md](docs/ORG-PINS.md) — org dependencies: the pin check, and the buildhost run lock
+- [docs/CMD.md](docs/CMD.md) — the commands and their phases: the snapshot, the raise past an advisory, and the outdated warning
 - [docs/CI.md](docs/CI.md) — this repo's own CI workflow
 - [docs/WARNINGS-GATE.md](docs/WARNINGS-GATE.md), [docs/BUILDHOST-MANIFEST.md](docs/BUILDHOST-MANIFEST.md)
 
