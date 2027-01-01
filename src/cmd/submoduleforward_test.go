@@ -35,16 +35,34 @@ type pinFixture struct {
 	side             string
 
 	squash, afterSquash string
+
+	superFormat string
 }
 
 func newPinFixture(t *testing.T) pinFixture {
+	return newPinFixtureIn(t, "sha1", "sha1")
+}
+
+// gitlink spells a commit of the submodule as git stores it in the
+// superproject. Zeros after a shorter name, and the start of a longer one.
+func (f pinFixture) gitlink(commit string) string {
+	digits := hexDigits[f.superFormat]
+	if len(commit) >= digits {
+		return commit[:digits]
+	}
+	return commit + strings.Repeat("0", digits-len(commit))
+}
+
+// newPinFixtureIn makes the fixture with each repository in its own object format.
+func newPinFixtureIn(t *testing.T, superFormat, subFormat string) pinFixture {
 	root := t.TempDir()
-	var f pinFixture
+	f := pinFixture{superFormat: superFormat}
+	superInit, subInit := "--object-format="+superFormat, "--object-format="+subFormat
 
 	subRemote := filepath.Join(root, "sub.git")
-	pinGit(t, root, "init", "--quiet", "--bare", "-b", "master", subRemote)
+	pinGit(t, root, "init", "--quiet", "--bare", subInit, "-b", "master", subRemote)
 	sub := filepath.Join(root, "sub")
-	pinGit(t, root, "init", "--quiet", "-b", "master", sub)
+	pinGit(t, root, "init", "--quiet", subInit, "-b", "master", sub)
 	commit := func(msg string) string {
 		require.NoError(t, os.WriteFile(filepath.Join(sub, msg), []byte(msg), 0o644))
 		pinGit(t, sub, "add", msg)
@@ -65,13 +83,13 @@ func newPinFixture(t *testing.T) pinFixture {
 	pinGit(t, sub, "push", "--quiet", subRemote, "master", "side", "squashed")
 
 	f.super = filepath.Join(root, "super.git")
-	pinGit(t, root, "init", "--quiet", "--bare", "-b", "master", f.super)
+	pinGit(t, root, "init", "--quiet", "--bare", superInit, "-b", "master", f.super)
 	f.work = filepath.Join(root, "work")
-	pinGit(t, root, "init", "--quiet", "-b", "master", f.work)
+	pinGit(t, root, "init", "--quiet", superInit, "-b", "master", f.work)
 	gitmodules := "[submodule \"dep\"]\n\tpath = dep\n\turl = file://" + filepath.ToSlash(subRemote) + "\n"
 	require.NoError(t, os.WriteFile(filepath.Join(f.work, ".gitmodules"), []byte(gitmodules), 0o644))
 	pinGit(t, f.work, "add", ".gitmodules")
-	pinGit(t, f.work, "update-index", "--add", "--cacheinfo", "160000,"+f.mid+",dep")
+	pinGit(t, f.work, "update-index", "--add", "--cacheinfo", "160000,"+f.gitlink(f.mid)+",dep")
 	pinGit(t, f.work, "commit", "--quiet", "-m", "pin mid")
 	pinGit(t, f.work, "push", "--quiet", f.super, "master")
 	return f
@@ -82,7 +100,7 @@ func (f pinFixture) branchPinning(t *testing.T, commit string) string {
 	clone := filepath.Join(t.TempDir(), "clone")
 	pinGit(t, filepath.Dir(clone), "clone", "--quiet", "--depth=1", "file://"+filepath.ToSlash(f.super), clone)
 	pinGit(t, clone, "checkout", "--quiet", "-b", "feature")
-	pinGit(t, clone, "update-index", "--cacheinfo", "160000,"+commit+",dep")
+	pinGit(t, clone, "update-index", "--cacheinfo", "160000,"+f.gitlink(commit)+",dep")
 	pinGit(t, clone, "commit", "--quiet", "--allow-empty", "-m", "pin")
 	return clone
 }
@@ -146,6 +164,74 @@ func TestSubmodulePinReadsADefaultBranchTheCloneLacks(t *testing.T) {
 	err := checkSubmodulesForwardIn(runner.New(), clone)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "is older than "+f.mid)
+}
+
+// The object formats a superproject and its submodule can hold, as super/sub.
+var pinFormats = [][2]string{{"sha256", "sha256"}, {"sha256", "sha1"}}
+
+func TestSubmodulePinInEachObjectFormat(t *testing.T) {
+	for _, formats := range pinFormats {
+		t.Run(formats[0]+"/"+formats[1], func(t *testing.T) {
+			f := newPinFixtureIn(t, formats[0], formats[1])
+			assert.NoError(t, checkSubmodulesForwardIn(runner.New(), f.branchPinning(t, f.latest)))
+			assert.NoError(t, checkSubmodulesForwardIn(runner.New(), f.branchPinning(t, f.squash)))
+			assert.NoError(t, checkSubmodulesForwardIn(runner.New(), f.branchPinning(t, f.mid)))
+
+			err := checkSubmodulesForwardIn(runner.New(), f.branchPinning(t, f.old))
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "dep: "+f.old+" is older than "+f.mid)
+
+			err = checkSubmodulesForwardIn(runner.New(), f.branchPinning(t, f.side))
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "dep: "+f.side+" does not descend from "+f.mid)
+		})
+	}
+}
+
+// The scratch fetch names the default branch commit, so the scratch repository takes the format of origin.
+func TestSubmodulePinReadsADefaultBranchTheCloneLacksInEachObjectFormat(t *testing.T) {
+	for _, formats := range pinFormats {
+		t.Run(formats[0]+"/"+formats[1], func(t *testing.T) {
+			f := newPinFixtureIn(t, formats[0], formats[1])
+			clone := f.branchPinning(t, f.old)
+			pinGit(t, f.work, "commit", "--quiet", "--allow-empty", "-m", "later")
+			pinGit(t, f.work, "push", "--quiet", f.super, "master")
+			err := checkSubmodulesForwardIn(runner.New(), clone)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "is older than "+f.mid)
+		})
+	}
+}
+
+// A SHA-1 superproject holds the start of a SHA-256 commit name, and no fetch can name that commit.
+func TestSubmodulePinOfASHA256CommitInASHA1Superproject(t *testing.T) {
+	f := newPinFixtureIn(t, "sha1", "sha256")
+	err := checkSubmodulesForwardIn(runner.New(), f.branchPinning(t, f.latest))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "dep: the pin "+f.gitlink(f.mid)+" is not the name of a commit in a sha256 repository")
+}
+
+func TestPinIn(t *testing.T) {
+	sha1 := strings.Repeat("a", 40)
+	sha256 := strings.Repeat("b", 64)
+	padded := sha1 + strings.Repeat("0", 24)
+
+	got, err := pinIn(sha1, "sha1")
+	require.NoError(t, err)
+	assert.Equal(t, sha1, got)
+
+	got, err = pinIn(sha256, "sha256")
+	require.NoError(t, err)
+	assert.Equal(t, sha256, got)
+
+	got, err = pinIn(padded, "sha1")
+	require.NoError(t, err)
+	assert.Equal(t, sha1, got)
+
+	_, err = pinIn(sha256, "sha1")
+	assert.Error(t, err)
+	_, err = pinIn(sha1, "sha256")
+	assert.Error(t, err)
 }
 
 func TestSubmodulePinWithNoOriginHasNothingToCompare(t *testing.T) {

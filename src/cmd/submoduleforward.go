@@ -154,7 +154,11 @@ func baseGitlinks(r runner.CommandRunner, top, origin, commit string, auth []str
 	if _, err := trustedGit(r, "-C", top, "cat-file", "-e", commit+"^{commit}"); err == nil {
 		return gitlinks(r, top, commit)
 	}
-	scratch, err := scratchRepo(r, origin, "blob:none")
+	out, err := trustedGit(r, "-C", top, "rev-parse", "--show-object-format")
+	if err != nil {
+		return nil, err
+	}
+	scratch, err := scratchRepo(r, origin, "blob:none", strings.TrimSpace(string(out)))
 	if err != nil {
 		return nil, err
 	}
@@ -182,7 +186,17 @@ func carriesTree(r runner.CommandRunner, dir, base, commit string) (bool, error)
 // requireDescendant fails unless commit descends from base in the repository at url, or
 // carries the files of base through a squash merge.
 func requireDescendant(r runner.CommandRunner, url, base, commit string, auth []string) error {
-	scratch, err := scratchRepo(r, url, "tree:0")
+	format, err := remoteObjectFormat(r, url, auth)
+	if err != nil {
+		return err
+	}
+	if base, err = pinIn(base, format); err != nil {
+		return err
+	}
+	if commit, err = pinIn(commit, format); err != nil {
+		return err
+	}
+	scratch, err := scratchRepo(r, url, "tree:0", format)
 	if err != nil {
 		return err
 	}
@@ -206,15 +220,49 @@ func requireDescendant(r runner.CommandRunner, url, base, commit string, auth []
 	return fmt.Errorf("%s does not descend from %s, the pin on the default branch", commit, base)
 }
 
+// hexDigits is the length of a commit name in each object format.
+var hexDigits = map[string]int{"sha1": 40, "sha256": 64}
+
+// remoteObjectFormat reads the object format of the repository at url from the
+// length of the commit name it advertises for HEAD.
+func remoteObjectFormat(r runner.CommandRunner, url string, auth []string) (string, error) {
+	out, err := trustedGit(r, append(auth, "ls-remote", url, "HEAD")...)
+	if err != nil {
+		return "", fmt.Errorf("read the object format of %s: %w", url, err)
+	}
+	name, _, _ := strings.Cut(string(out), "\t")
+	for format, digits := range hexDigits {
+		if len(name) == digits {
+			return format, nil
+		}
+	}
+	return "", fmt.Errorf("read the object format of %s: HEAD is %q, which is not a commit name", url, name)
+}
+
+// pinIn spells a gitlink as the submodule repository names the commit. A
+// SHA-256 superproject stores a SHA-1 commit name with zeros after it. A SHA-1
+// superproject stores the start of a SHA-256 commit name, which names no commit.
+func pinIn(pin, format string) (string, error) {
+	digits := hexDigits[format]
+	if len(pin) == digits {
+		return pin, nil
+	}
+	if len(pin) > digits && strings.Trim(pin[digits:], "0") == "" {
+		return pin[:digits], nil
+	}
+	return "", fmt.Errorf("the pin %s is not the name of a commit in a %s repository", pin, format)
+}
+
 // scratchRepo makes a bare repository in a temporary directory whose origin is
-// url, set to fetch with the given object filter.
-func scratchRepo(r runner.CommandRunner, url, filter string) (string, error) {
+// url, set to fetch with the given object filter. format is the object format
+// of the repository at url: a fetch of a commit by name needs both to agree.
+func scratchRepo(r runner.CommandRunner, url, filter, format string) (string, error) {
 	dir, err := os.MkdirTemp("", "go-toolchain-pins-")
 	if err != nil {
 		return "", err
 	}
 	steps := [][]string{
-		{"init", "--quiet", "--bare"},
+		{"init", "--quiet", "--bare", "--object-format=" + format},
 		{"config", "core.repositoryformatversion", "1"},
 		{"config", "extensions.partialClone", "origin"},
 		{"config", "remote.origin.url", url},
