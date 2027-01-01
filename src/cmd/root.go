@@ -372,15 +372,6 @@ func runWithRunnerOnce(r runner.CommandRunner, isRetry bool, sd *summary.Summary
 		return err
 	}
 
-	// Check for dep updates before tests so we don't run the full
-	// test suite again when a dependency is outdated.
-	if !quiet && !isRetry {
-		depChecker := CheckOutdatedDeps()
-		if WaitForOutdatedDeps(depChecker) {
-			logger.Info("")
-		}
-	}
-
 	// Vet and the tests read the inputs, and the inputs are what they answer
 	// about. An unchanged tree that lost its outputs has to build again.
 	// Asking that question again only re-runs a suite whose answer is on file.

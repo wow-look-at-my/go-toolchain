@@ -5,11 +5,12 @@ package cmd
 import (
 	"context"
 	"os"
-	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/wow-look-at-my/go-containers/set"
 	"github.com/wow-look-at-my/go-toolchain/src/logger"
 	"golang.org/x/mod/modfile"
 )
@@ -93,20 +94,12 @@ func (dc *DepChecker) WaitWithProgress() []OutdatedDep {
 	}
 }
 
-// PrintOutdatedDeps prints warnings for outdated dependencies
-func PrintOutdatedDeps(deps []OutdatedDep) {
-	if len(deps) == 0 {
-		return
-	}
-
-	logger.Info("")
-	logger.Warn("Outdated git dependencies:")
+// warnOutdatedDeps emits a warning of its own for each outdated direct
+// dependency, so each counts toward the warnings budget.
+func warnOutdatedDeps(deps []OutdatedDep) {
 	for _, dep := range deps {
-		current := shortenVersion(dep.Version)
-		update := shortenVersion(dep.Update)
-		logger.Info("    %s: %s -> %s", dep.Path, current, update)
+		logger.Warn("⇒ outdated dependency: %s is required at %s, and the newest version is %s", dep.Path, dep.Version, dep.Update)
 	}
-	logger.Info("    Run 'go get -u' to update")
 }
 
 // shortenVersion shortens a pseudo-version for display
@@ -130,10 +123,16 @@ func WaitForOutdatedDeps(dc *DepChecker) bool {
 		return false
 	}
 	deps := dc.WaitWithProgress()
+	dc.mu.Lock()
+	checkErr := dc.err
+	dc.mu.Unlock()
 
 	// Record to the pipeline timeline
 	if pipelineTimeline != nil {
-		pipelineTimeline.Record("Dependency check", "deps", dc.start, time.Now(), dc.err != nil)
+		pipelineTimeline.Record("Dependency check", "deps", dc.start, time.Now(), checkErr != nil)
+	}
+	if checkErr != nil {
+		logger.Warn("⇒ dependency update check failed, so not every direct dependency was checked for a newer version: %v", checkErr)
 	}
 
 	// Get auto-update prefix from current module
@@ -151,11 +150,11 @@ func WaitForOutdatedDeps(dc *DepChecker) bool {
 
 	// Auto-update trusted dependencies
 	if len(toAutoUpdate) > 0 {
-		autoUpdateDeps(toAutoUpdate)
+		autoUpdateDeps(dc.root, toAutoUpdate)
 	}
 
-	// Print remaining manual deps
-	PrintOutdatedDeps(manual)
+	// The rest stay as they are, and each is a warning.
+	warnOutdatedDeps(manual)
 
 	return len(toAutoUpdate) > 0
 }
@@ -182,8 +181,9 @@ func getAutoUpdatePrefix() string {
 	return ""
 }
 
-// autoUpdateDeps runs go get -u for each dependency
-func autoUpdateDeps(deps []OutdatedDep) {
+// autoUpdateDeps raises each dependency with the go command this binary links,
+// in the module under root, and tidies afterwards.
+func autoUpdateDeps(root string, deps []OutdatedDep) {
 	logger.Info("")
 	s := logStep("Auto-updating trusted dependencies")
 	s.noteOutput()
@@ -192,13 +192,33 @@ func autoUpdateDeps(deps []OutdatedDep) {
 		update := shortenVersion(dep.Update)
 		logger.Info("    %s: %s -> %s", dep.Path, current, update)
 
-		cmd := exec.Command("go", "get", "-u", dep.Path+"@latest")
-		if err := cmd.Run(); err != nil {
+		if _, err := linkedGoOutputFunc(root, "get", "-u", dep.Path+"@latest"); err != nil {
 			logger.Warn("    WARNING: %s failed to update: %v", dep.Path, err)
 		}
 	}
-	// Run go mod tidy to clean up
-	cmd := exec.Command("go", "mod", "tidy")
-	cmd.Run()
+	if _, err := linkedGoOutputFunc(root, "mod", "tidy"); err != nil {
+		logger.Warn("    WARNING: go mod tidy after the update failed: %v", err)
+	}
 	s.done()
+}
+
+// outdatedChecked holds the module roots this process checked, so a second pass over a module adds no second check.
+var outdatedChecked = set.New[string]()
+
+// warnOutdatedDirectDeps checks the direct dependencies of the go.mod under
+// root for newer versions, once in a process.
+func warnOutdatedDirectDeps(root string) {
+	abs, err := filepath.Abs(root)
+	if err != nil {
+		logger.Warn("⇒ dependency update check failed, so not every direct dependency was checked for a newer version: %v", err)
+		return
+	}
+	if outdatedChecked.Contains(abs) {
+		return
+	}
+	outdatedChecked.Add(abs)
+	skip := func(path string) bool { return raisedByAdvisory.Contains(path) }
+	if WaitForOutdatedDeps(CheckOutdatedDeps(abs, skip)) {
+		logger.Info("")
+	}
 }

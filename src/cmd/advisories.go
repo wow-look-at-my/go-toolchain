@@ -1,0 +1,349 @@
+// advisory is a vulnerable range that a published advisory names for a Go module.
+
+package cmd
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+
+	"golang.org/x/mod/module"
+	"golang.org/x/mod/semver"
+)
+
+// advisory is a vulnerable range that a published advisory names for a Go module.
+type advisory struct {
+	// ID is the GHSA identifier.
+	ID string
+	// Module is the module path the advisory names.
+	Module string
+	// Range is the vulnerable_version_range, such as ">= 1.2.0, < 1.4.1".
+	Range string
+	// Patched is the first_patched_version, empty when the advisory names none.
+	Patched string
+}
+
+// advisoryLookupFunc answers the published advisories for module paths, as a seam.
+var advisoryLookupFunc = lookupAdvisories
+
+// advisoryChunk bounds the module paths a request names, which keeps its URL short.
+const advisoryChunk = 50
+
+// advisoryRecord is an entry of GitHub's global advisories list.
+type advisoryRecord struct {
+	ID              string  `json:"ghsa_id"`
+	WithdrawnAt     *string `json:"withdrawn_at"`
+	Vulnerabilities []struct {
+		Package *struct {
+			Ecosystem string  `json:"ecosystem"`
+			Name      *string `json:"name"`
+		} `json:"package"`
+		Range   *string `json:"vulnerable_version_range"`
+		Patched *string `json:"first_patched_version"`
+	} `json:"vulnerabilities"`
+}
+
+// lookupAdvisories asks GitHub's global advisories list for every reviewed Go
+// advisory that names one of paths. The list is public, so a run with no token
+// asks as an anonymous caller.
+func lookupAdvisories(paths []string) ([]advisory, error) {
+	var found []advisory
+	for start := 0; start < len(paths); start += advisoryChunk {
+		end := min(start+advisoryChunk, len(paths))
+		chunk, err := advisoriesNaming(paths[start:end])
+		if err != nil {
+			return nil, err
+		}
+		found = append(found, chunk...)
+	}
+	return found, nil
+}
+
+// advisoriesNaming reads every page of the list for one chunk of module paths.
+func advisoriesNaming(paths []string) ([]advisory, error) {
+	var found []advisory
+	next := fmt.Sprintf("%s/advisories?ecosystem=go&per_page=100&affects=%s", githubAPIBase, url.QueryEscape(strings.Join(paths, ",")))
+	for next != "" {
+		page, following, err := advisoryPage(next)
+		if err != nil {
+			return nil, err
+		}
+		found = append(found, page...)
+		next = following
+	}
+	return found, nil
+}
+
+// advisoryToken is the token the snapshot submission sends, or "" for an anonymous caller.
+func advisoryToken() string {
+	if token := os.Getenv("GITHUB_TOKEN"); token != "" {
+		return token
+	}
+	return os.Getenv("GH_TOKEN")
+}
+
+// advisoryPage reads one page of the list, and answers the URL of the page after it.
+func advisoryPage(pageURL string) ([]advisory, string, error) {
+	req, err := http.NewRequest("GET", pageURL, nil)
+	if err != nil {
+		return nil, "", fmt.Errorf("advisory request %s: %w", pageURL, err)
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	token := advisoryToken()
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return nil, "", fmt.Errorf("advisory request: %w", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, "", fmt.Errorf("advisory response from %s: %w", pageURL, err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, "", fmt.Errorf("GET %s answered HTTP %d: %s%s", pageURL, resp.StatusCode, strings.TrimSpace(string(body)), anonymousHint(resp.StatusCode, token))
+	}
+	var records []advisoryRecord
+	if err := json.Unmarshal(body, &records); err != nil {
+		return nil, "", fmt.Errorf("advisory response from %s is not the advisory list: %w", pageURL, err)
+	}
+	following, err := nextAdvisoryPage(resp.Header.Get("Link"))
+	if err != nil {
+		return nil, "", err
+	}
+	return advisoriesIn(records), following, nil
+}
+
+// anonymousHint names the token that lifts the rate limit of an anonymous caller.
+func anonymousHint(status int, token string) string {
+	if token != "" {
+		return ""
+	}
+	if status != http.StatusForbidden && status != http.StatusTooManyRequests {
+		return ""
+	}
+	return " (an anonymous caller is rate limited: set GITHUB_TOKEN or GH_TOKEN)"
+}
+
+// nextAdvisoryPage reads the rel="next" URL out of a Link header. A next page on
+// another host is refused, because the request carries the token.
+func nextAdvisoryPage(link string) (string, error) {
+	for _, part := range strings.Split(link, ",") {
+		target, params, ok := strings.Cut(strings.TrimSpace(part), ";")
+		if !ok || !strings.Contains(params, `rel="next"`) {
+			continue
+		}
+		next := strings.Trim(strings.TrimSpace(target), "<>")
+		if !strings.HasPrefix(next, githubAPIBase+"/") {
+			return "", fmt.Errorf("advisory list names a next page off %s: %s", githubAPIBase, next)
+		}
+		return next, nil
+	}
+	return "", nil
+}
+
+// advisoriesIn flattens the records into a range per Go module. A withdrawn
+// advisory contributes nothing.
+func advisoriesIn(records []advisoryRecord) []advisory {
+	var found []advisory
+	for _, record := range records {
+		if record.WithdrawnAt != nil {
+			continue
+		}
+		found = append(found, record.goRanges()...)
+	}
+	return found
+}
+
+// goRanges answers the ranges the record names for Go modules.
+func (record advisoryRecord) goRanges() []advisory {
+	var found []advisory
+	for _, v := range record.Vulnerabilities {
+		if v.Package == nil || v.Package.Ecosystem != "go" || v.Package.Name == nil || v.Range == nil {
+			continue
+		}
+		a := advisory{ID: record.ID, Module: *v.Package.Name, Range: *v.Range}
+		if v.Patched != nil {
+			a.Patched = *v.Patched
+		}
+		found = append(found, a)
+	}
+	return found
+}
+
+// canonicalVersion spells an advisory or go.mod version the way semver compares it.
+func canonicalVersion(v string) (string, error) {
+	c := "v" + strings.TrimPrefix(strings.TrimSpace(v), "v")
+	if !semver.IsValid(c) {
+		return "", fmt.Errorf("%q is not a version", v)
+	}
+	return c, nil
+}
+
+// inVulnerableRange reports whether version meets every comparator of a
+// vulnerable_version_range.
+func inVulnerableRange(rng, version string) (bool, error) {
+	for _, part := range strings.Split(rng, ",") {
+		fields := strings.Fields(part)
+		if len(fields) != 2 {
+			return false, fmt.Errorf("vulnerable range %q: %q is not an operator and a version", rng, strings.TrimSpace(part))
+		}
+		bound, err := canonicalVersion(fields[1])
+		if err != nil {
+			return false, fmt.Errorf("vulnerable range %q: %w", rng, err)
+		}
+		holds, err := comparatorHolds(fields[0], semver.Compare(version, bound))
+		if err != nil {
+			return false, fmt.Errorf("vulnerable range %q: %w", rng, err)
+		}
+		if !holds {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// comparatorHolds reports whether a comparison result satisfies an operator of a range.
+func comparatorHolds(op string, cmp int) (bool, error) {
+	switch op {
+	case "<":
+		return cmp < 0, nil
+	case "<=":
+		return cmp <= 0, nil
+	case ">":
+		return cmp > 0, nil
+	case ">=":
+		return cmp >= 0, nil
+	case "=":
+		return cmp == 0, nil
+	}
+	return false, fmt.Errorf("unknown operator %q", op)
+}
+
+// raisePlan is what the advisories ask of a required module.
+type raisePlan struct {
+	Module string
+	// From is the version go.mod requires.
+	From string
+	// To is the lowest version no patched advisory covers, empty when From is already that.
+	To string
+	// Fixed names the advisories the raise leaves behind.
+	Fixed []string
+	// Unfixed names the advisories that still cover the module and name no version it can move to.
+	Unfixed []string
+}
+
+// planRaise walks module up from version until no advisory with a usable
+// patched version covers it. The version only ever moves up.
+func planRaise(mod, version string, advs []advisory) (raisePlan, error) {
+	plan := raisePlan{Module: mod, From: version}
+	current, err := canonicalVersion(version)
+	if err != nil {
+		return plan, fmt.Errorf("%s: %w", mod, err)
+	}
+	target := current
+	for {
+		next, ids, err := nextPatched(mod, target, advs)
+		if err != nil {
+			return plan, err
+		}
+		if next == target {
+			break
+		}
+		target = next
+		plan.Fixed = append(plan.Fixed, ids...)
+	}
+	if plan.Unfixed, err = coveringAdvisories(mod, target, advs); err != nil {
+		return plan, err
+	}
+	if target != current {
+		plan.To = goModVersion(mod, target)
+	}
+	return plan, nil
+}
+
+// nextPatched answers the highest patched version among the advisories that
+// cover target, and those advisories. It answers target when none moves it.
+func nextPatched(mod, target string, advs []advisory) (string, []string, error) {
+	next := target
+	var ids []string
+	for _, a := range advs {
+		patched, covers, err := usablePatch(a, mod, target)
+		if err != nil {
+			return "", nil, err
+		}
+		if !covers || patched == "" {
+			continue
+		}
+		ids = append(ids, a.ID)
+		if semver.Compare(patched, next) > 0 {
+			next = patched
+		}
+	}
+	return next, ids, nil
+}
+
+// usablePatch reports whether a covers mod at target, and the patched version
+// mod can move to from there. The patched version is empty when the advisory
+// names none, names one that is not above target. Otherwise, names another
+// major version than the module path carries.
+func usablePatch(a advisory, mod, target string) (patched string, covers bool, err error) {
+	if a.Module != mod {
+		return "", false, nil
+	}
+	covers, err = inVulnerableRange(a.Range, target)
+	if err != nil {
+		return "", false, fmt.Errorf("%s in %s: %w", a.ID, mod, err)
+	}
+	if !covers || a.Patched == "" {
+		return "", covers, nil
+	}
+	patched, err = canonicalVersion(a.Patched)
+	if err != nil {
+		return "", false, fmt.Errorf("%s in %s: patched version: %w", a.ID, mod, err)
+	}
+	if semver.Compare(patched, target) <= 0 || !majorFits(mod, patched) {
+		return "", true, nil
+	}
+	return patched, true, nil
+}
+
+// coveringAdvisories names the advisories that cover mod at target.
+func coveringAdvisories(mod, target string, advs []advisory) ([]string, error) {
+	var ids []string
+	for _, a := range advs {
+		_, covers, err := usablePatch(a, mod, target)
+		if err != nil {
+			return nil, err
+		}
+		if covers {
+			ids = append(ids, a.ID)
+		}
+	}
+	return ids, nil
+}
+
+// majorFits reports whether a require line of mod can carry version. A path
+// with no major suffix carries any major, as an incompatible version.
+func majorFits(mod, version string) bool {
+	_, pathMajor, ok := module.SplitPathVersion(mod)
+	if !ok {
+		return false
+	}
+	return pathMajor == "" || module.CheckPathMajor(version, pathMajor) == nil
+}
+
+// goModVersion spells version the way a require line of mod writes it.
+func goModVersion(mod, version string) string {
+	_, pathMajor, ok := module.SplitPathVersion(mod)
+	if ok && module.CheckPathMajor(version, pathMajor) != nil {
+		return version + "+incompatible"
+	}
+	return version
+}

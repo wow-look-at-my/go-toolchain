@@ -10,6 +10,36 @@ There is deliberately opt-out env var (NO). Submission is part of building in CI
 
 Nor is "build somewhere else" a way out. `insideWorkspace()` checks the working directory against `GITHUB_WORKSPACE`, and a build outside it is a hard ERROR for every repository except `selfRepository` (`wow-look-at-my/go-toolchain`), whose smoke jobs. That carve-out is pinned to an exact repository name accurately so it cannot become a general opt-out. `TestMaybeSubmitDeps_OtherRepoCannotSkipByBuildingElsewhere` pins the refusal.
 
+## What the pipeline does about a dependency's version
+
+Each rule reads the `require` lines of the module's `go.mod`. They run in `RunTestsWithCoverage` (`testphase.go`), which the root pipeline and `matrix` share.
+
+| The dependency | What the run does | Where |
+| --- | --- | --- |
+| Is required at a version that a published advisory covers, and the advisory names a patched version | Raises the `require` line to the lowest version that no patched advisory covers, and logs the raise | `advisoryraise.go`, ahead of `go mod tidy` |
+| Is a direct dependency, and a newer version exists | Emits a warning of its own that names the module, the required version and the newest version. Each counts toward the warnings budget ([WARNINGS-GATE.md](WARNINGS-GATE.md)) | `deps.go` and `depsreport.go`, after `go mod tidy` |
+| Is an indirect dependency, and a newer version exists | Nothing | |
+
+An org module follows a branch head ([ORG-PINS.md](ORG-PINS.md)), and a replaced module builds from its replacement. Neither rule reads the version on such a `require` line. A module the run raised is not also warned about.
+
+### The raise past an advisory
+
+`raiseVulnerableDeps` asks GitHub's global advisories list (`GET /advisories?ecosystem=go&affects=...`, `advisories.go`) for the reviewed Go advisories that cover a required module at the version `go.mod` requires. The list is public. The request carries `GITHUB_TOKEN` or `GH_TOKEN` when the run has one, which the go-toolchain action always passes, and is anonymous otherwise. It needs no grant in the workflow's `permissions` block.
+
+An advisory names a vulnerable range and the first patched version. `planRaise` walks the required version up: while an advisory covers it, the version moves to that advisory's patched version. The version never moves down. A withdrawn advisory is ignored. An advisory that names no patched version, or a patched version in another major version than the module path carries, is a warning. It leaves the line as it is.
+
+The raise rewrites the version token on the `require` line and nothing else, the way the org pin repair does. The `go mod tidy` that follows is the linked go command, and it resolves the raise and writes `go.sum`. Locally the tree is left rewritten for the developer to commit. In CI the dirty-tree gate then fails the build and prints the diff to commit.
+
+**A failed lookup follows the snapshot rule.** In the run that submits a snapshot (`inSnapshotRun`) it is fatal to the build. In every other run it is a warning, and no dependency is checked.
+
+### The outdated warning
+
+`DepChecker` reads the direct dependencies from `go.mod`. It asks the go command this binary links for the newest version of each, in a single `go list -m -u -json` (`linkedGoOutput`, `linkedgocmd.go`). That command is the go link `EnsureGoVersion` set up. Nothing here starts a `go` found on `PATH`, and with no link the check fails. A failed check is a warning.
+
+The persistent cache (`depscache_file.go`) answers ahead of the go command. An outdated answer never expires. An up-to-date answer holds for `upToDateCacheDuration`.
+
+A direct dependency under the module's own host and owner prefix is raised with the linked go command (`go get -u`, then `go mod tidy`) and is not warned about.
+
 ## No self-update, but a passive update check
 
 The binary does not self-update: it is installed and updated from buildhost (the GitHub Action downloads it with `curl`. End users use a package manager such as Homebrew/npm/APT).

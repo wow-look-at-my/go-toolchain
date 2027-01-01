@@ -1,0 +1,207 @@
+package cmd
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/wow-look-at-my/go-toolchain/src/logger"
+)
+
+const outdatedGoMod = `module example.com/m
+
+go 1.27
+
+require (
+	example.com/direct-a v1.0.0
+	example.com/direct-b v1.4.0
+	example.com/indirect v1.0.0 // indirect
+	example.com/replaced v1.0.0
+	github.com/wow-look-at-my/go-containers v0.0.0 // go-toolchain:branch=master
+)
+
+replace example.com/replaced => example.com/fork v1.0.0
+`
+
+// outdatedFixture writes a module, gives the check a cache of its own, and
+// answers the paths each live check asked about.
+func outdatedFixture(t *testing.T, answers map[string]string, liveErr error) (root string, asked *[][]string) {
+	t.Helper()
+	cacheHome := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cacheHome)
+	t.Setenv("HOME", cacheHome)
+	root = writeOrgPinFiles(t, map[string]string{"go.mod": outdatedGoMod})
+	asked = &[][]string{}
+	old := latestVersionsFunc
+	latestVersionsFunc = func(dir string, paths []string) (map[string]string, error) {
+		*asked = append(*asked, append([]string{}, paths...))
+		return answers, liveErr
+	}
+	t.Cleanup(func() { latestVersionsFunc = old })
+	logger.ResetWarnCount()
+	t.Cleanup(logger.ResetWarnCount)
+	return root, asked
+}
+
+func warningTexts() string {
+	var b strings.Builder
+	for _, w := range logger.EmittedWarnings() {
+		b.WriteString(w.Message)
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+func TestListDirectDepsLeavesOutIndirectOrgAndReplaced(t *testing.T) {
+	t.Serial()
+	root := writeOrgPinFiles(t, map[string]string{"go.mod": outdatedGoMod})
+
+	deps, err := listDirectDeps(root)
+
+	require.NoError(t, err)
+	assert.Equal(t, []depInfo{
+		{Path: "example.com/direct-a", Version: "v1.0.0"},
+		{Path: "example.com/direct-b", Version: "v1.4.0"},
+	}, deps)
+}
+
+func TestEachOutdatedDirectDepIsADistinctWarning(t *testing.T) {
+	t.Serial()
+	root, asked := outdatedFixture(t, map[string]string{
+		"example.com/direct-a": "v1.2.0",
+		"example.com/direct-b": "v2.0.0",
+		"example.com/indirect": "v9.0.0",
+	}, nil)
+
+	WaitForOutdatedDeps(CheckOutdatedDeps(root, nil))
+
+	require.Equal(t, [][]string{{"example.com/direct-a", "example.com/direct-b"}}, *asked, "only the direct dependencies are asked about")
+	assert.Equal(t, int64(2), logger.WarnCount(), "the gate reads a distinct warning for each outdated direct dependency")
+	texts := warningTexts()
+	assert.Contains(t, texts, "example.com/direct-a is required at v1.0.0, and the newest version is v1.2.0")
+	assert.Contains(t, texts, "example.com/direct-b is required at v1.4.0, and the newest version is v2.0.0")
+	assert.NotContains(t, texts, "example.com/indirect")
+}
+
+func TestAnOutdatedIndirectDepIsNoWarning(t *testing.T) {
+	t.Serial()
+	root, _ := outdatedFixture(t, map[string]string{"example.com/indirect": "v9.0.0"}, nil)
+
+	WaitForOutdatedDeps(CheckOutdatedDeps(root, nil))
+
+	assert.Equal(t, int64(0), logger.WarnCount())
+}
+
+func TestADepTheRunRaisedIsNoWarning(t *testing.T) {
+	t.Serial()
+	root, asked := outdatedFixture(t, map[string]string{
+		"example.com/direct-a": "v1.2.0",
+		"example.com/direct-b": "v2.0.0",
+	}, nil)
+	raised := func(path string) bool { return path == "example.com/direct-a" }
+
+	WaitForOutdatedDeps(CheckOutdatedDeps(root, raised))
+
+	require.Equal(t, [][]string{{"example.com/direct-b"}}, *asked)
+	assert.Equal(t, int64(1), logger.WarnCount())
+	assert.NotContains(t, warningTexts(), "example.com/direct-a")
+}
+
+func TestTheOutdatedCheckReusesItsCache(t *testing.T) {
+	t.Serial()
+	root, asked := outdatedFixture(t, map[string]string{"example.com/direct-a": "v1.2.0"}, nil)
+
+	WaitForOutdatedDeps(CheckOutdatedDeps(root, nil))
+	require.Len(t, *asked, 1)
+	require.Equal(t, int64(1), logger.WarnCount())
+
+	logger.ResetWarnCount()
+	WaitForOutdatedDeps(CheckOutdatedDeps(root, nil))
+
+	assert.Len(t, *asked, 1, "the second check answers both dependencies from the cache")
+	assert.Equal(t, int64(1), logger.WarnCount(), "a cached outdated answer is still a warning")
+	assert.Contains(t, warningTexts(), "example.com/direct-a is required at v1.0.0, and the newest version is v1.2.0")
+}
+
+func TestAFailedOutdatedCheckIsAWarning(t *testing.T) {
+	t.Serial()
+	root, _ := outdatedFixture(t, nil, errors.New("origin unreachable"))
+
+	WaitForOutdatedDeps(CheckOutdatedDeps(root, nil))
+
+	assert.Equal(t, int64(1), logger.WarnCount())
+	assert.Contains(t, warningTexts(), "dependency update check failed")
+	assert.Contains(t, warningTexts(), "origin unreachable")
+}
+
+func TestParseModuleUpdatesReadsTheStream(t *testing.T) {
+	t.Serial()
+	out := `{"Path":"example.com/a","Version":"v1.0.0","Update":{"Path":"example.com/a","Version":"v1.2.0"}}
+{"Path":"example.com/b","Version":"v1.4.0"}
+`
+
+	updates, err := parseModuleUpdates([]byte(out))
+
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"example.com/a": "v1.2.0"}, updates)
+}
+
+func TestParseModuleUpdatesNamesAModuleThatFailed(t *testing.T) {
+	t.Serial()
+	_, err := parseModuleUpdates([]byte(`{"Path":"example.com/a","Error":{"Err":"unknown revision"}}`))
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "example.com/a")
+	assert.Contains(t, err.Error(), "unknown revision")
+}
+
+// stubLinkedGo records each go command line the code under test starts.
+func stubLinkedGo(t *testing.T, out string) *[][]string {
+	t.Helper()
+	calls := &[][]string{}
+	old := linkedGoOutputFunc
+	linkedGoOutputFunc = func(dir string, args ...string) ([]byte, error) {
+		*calls = append(*calls, append([]string{dir}, args...))
+		return []byte(out), nil
+	}
+	t.Cleanup(func() { linkedGoOutputFunc = old })
+	return calls
+}
+
+func TestLatestVersionsAsksTheLinkedGoCommand(t *testing.T) {
+	t.Serial()
+	calls := stubLinkedGo(t, `{"Path":"example.com/a","Version":"v1.0.0","Update":{"Version":"v1.2.0"}}`)
+
+	updates, err := latestVersions("/module", []string{"example.com/a", "example.com/b"})
+
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"example.com/a": "v1.2.0"}, updates)
+	assert.Equal(t, [][]string{{"/module", "list", "-m", "-u", "-json", "example.com/a", "example.com/b"}}, *calls)
+}
+
+func TestAutoUpdateDepsRaisesWithTheLinkedGoCommand(t *testing.T) {
+	t.Serial()
+	calls := stubLinkedGo(t, "")
+
+	autoUpdateDeps("/module", []OutdatedDep{{Path: "example.com/a", Version: "v1.0.0", Update: "v1.2.0"}})
+
+	assert.Equal(t, [][]string{
+		{"/module", "get", "-u", "example.com/a@latest"},
+		{"/module", "mod", "tidy"},
+	}, *calls)
+}
+
+func TestLinkedGoOutputFailsWithNoLinkSetUp(t *testing.T) {
+	t.Serial()
+	old := activeGoCmd
+	activeGoCmd = nil
+	defer func() { activeGoCmd = old }()
+
+	_, err := linkedGoOutput(t.TempDir(), "version")
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "no go command is set up")
+}

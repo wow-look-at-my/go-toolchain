@@ -577,6 +577,8 @@ jobs:
         env:
           # The org proxy wants auth to look up a module it has never seen. This job's throwaway module always is a single see docs/CI.md
           GO_PROXY_CONFIG: ""
+          # The advisory lookup asks api.github.com, which rate limits an anonymous caller by the runner's address.
+          GITHUB_TOKEN: ${{ github.token }}
         with:
           tests: .github/dats-fixtures/smoke.dats
 

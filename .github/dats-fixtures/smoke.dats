@@ -129,6 +129,87 @@ tests:
 		stdout:
 			- "Build successful"
 
+	# A module that requires a dependency at a version a published advisory
+	# covers. The pipeline raises the require, and the linked go command's tidy
+	# writes go.sum for the raised version. The fork mark and the org require
+	# come out as they went in.
+	- desc: the pipeline raises a dependency past a published advisory
+	  cmd: |
+		set -eu
+		mkdir -p "$HOME"
+		cd "$(dirname {inputs.go.mod})"
+		{shared.gt-ape.exe}
+		cat go.mod
+		ver=$(sed -n "s|^.*github.com/klauspost/compress \(v[0-9.]*\).*$|\1|p" go.mod | head -1)
+		echo "required: $ver"
+		grep -q "^github.com/klauspost/compress $ver h1:" go.sum
+		echo "go.sum holds the required version"
+		if grep -q "^github.com/klauspost/compress v1.19.1 h1:" go.sum; then echo "go.sum still holds the vulnerable version"; fi
+	  timeout: 20m
+	  inputs:
+		env:
+			HOME: "{outputs.home}"
+			CI: ""
+			GITHUB_OUTPUT: ""
+		files:
+			go.mod: |
+				module example.com/advisorysmoke
+
+				go 1.24
+
+				require (
+					github.com/klauspost/compress v1.19.1
+					github.com/stretchr/testify v1.11.1
+					github.com/wow-look-at-my/go-containers v0.0.0 // go-toolchain:branch=master
+				)
+
+				godebug requires-go-toolchain=1
+			main.go: |
+				// Package main frames a word it knows, on a dependency a published advisory covers.
+				package main
+
+				import (
+					"fmt"
+
+					"github.com/klauspost/compress/s2"
+					"github.com/wow-look-at-my/go-containers/set"
+				)
+
+				// Frame returns the s2 block of word when words holds it.
+				func Frame(word string, words ...string) []byte {
+					if !set.Of(words...).Contains(word) {
+						return nil
+					}
+					return s2.Encode(nil, []byte(word))
+				}
+
+				func main() {
+					fmt.Println(len(Frame("cosmo", "cosmo")))
+				}
+			main_test.go: |
+				package main
+
+				import (
+					"testing"
+
+					"github.com/stretchr/testify/require"
+				)
+
+				func TestFrame(t *testing.T) {
+					require.NotEmpty(t, Frame("cosmo", "cosmo"))
+					require.Nil(t, Frame("other", "cosmo"))
+				}
+	  outputs:
+		stdout:
+			- "advisories: raised github.com/klauspost/compress from v1.19.1 to "
+			- "godebug requires-go-toolchain=1"
+			- "github.com/wow-look-at-my/go-containers v0.0.0 // go-toolchain:branch=master"
+			- "go.sum holds the required version"
+			- "Build successful"
+		"!stdout":
+			- "required: v1.19.1"
+			- "go.sum still holds the vulnerable version"
+
 	# cgo through the shipped APE: the standard library it carries holds
 	# runtime/cgo for both architectures, and cosmocc on this host compiles the
 	# module's C. The built APE runs here and answers from C.
