@@ -14,8 +14,6 @@ import (
 	"time"
 
 	"golang.org/x/mod/modfile"
-
-	"github.com/wow-look-at-my/go-containers/set"
 )
 
 // How long to cache "up-to-date" results before rechecking
@@ -36,6 +34,10 @@ type OutdatedDep struct {
 	Path    string // module path
 	Version string // current version
 	Update  string // available update version
+	// ReplaceOf is the required module a replace line swaps for Path, empty for a required module.
+	ReplaceOf string
+	// ReplaceLine is the go.mod line of that replace.
+	ReplaceLine int
 }
 
 // DepChecker handles async dependency checking with caching
@@ -146,7 +148,7 @@ func (dc *DepChecker) fromCache(deps []depInfo, now int64) (outdated []OutdatedD
 	for _, dep := range deps {
 		update, checkedAt, found := dc.cache.lookup(dep.Path, dep.Version)
 		if found && update != "" {
-			outdated = append(outdated, OutdatedDep{Path: dep.Path, Version: dep.Version, Update: update})
+			outdated = append(outdated, dep.outdated(update))
 			continue
 		}
 		if found && now-checkedAt < int64(upToDateCacheDuration.Seconds()) {
@@ -165,7 +167,7 @@ func (dc *DepChecker) checkLive(stale []depInfo) ([]OutdatedDep, error) {
 	}
 	paths := make([]string, 0, len(stale))
 	for _, dep := range stale {
-		paths = append(paths, dep.Path)
+		paths = append(paths, dep.query())
 	}
 	dc.mu.Lock()
 	dc.liveChecks += len(stale)
@@ -186,7 +188,7 @@ func (dc *DepChecker) checkLive(stale []depInfo) ([]OutdatedDep, error) {
 		}
 		dc.cache.store(dep.Path, dep.Version, update, now)
 		if update != "" {
-			outdated = append(outdated, OutdatedDep{Path: dep.Path, Version: dep.Version, Update: update})
+			outdated = append(outdated, dep.outdated(update))
 		}
 	}
 	if len(unanswered) > 0 {
@@ -232,9 +234,27 @@ func parseModuleUpdates(out []byte) (map[string]string, error) {
 	return updates, nil
 }
 
+// depInfo is a module version the build compiles for a direct require line.
 type depInfo struct {
 	Path    string
 	Version string
+	// ReplaceOf is the required module a replace line swaps for Path, empty for the required module itself.
+	ReplaceOf string
+	// ReplaceLine is the go.mod line of that replace.
+	ReplaceLine int
+}
+
+// query is how go list is asked about the dependency.
+func (d depInfo) query() string {
+	if d.ReplaceOf == "" {
+		return d.Path
+	}
+	return d.Path + "@" + d.Version
+}
+
+// outdated is the dependency with the newer version that exists.
+func (d depInfo) outdated(update string) OutdatedDep {
+	return OutdatedDep{Path: d.Path, Version: d.Version, Update: update, ReplaceOf: d.ReplaceOf, ReplaceLine: d.ReplaceLine}
 }
 
 // findGoMod walks up from the current directory to find go.mod.
@@ -256,10 +276,10 @@ func findGoMod() string {
 	}
 }
 
-// listDirectDeps returns the dependencies the go.mod under root requires with
-// no indirect mark, by parsing go.mod. It leaves out an org module, which
-// follows a branch head, and a replaced module, which builds from its
-// replacement. The version on either require line is not what the build uses.
+// listDirectDeps returns, for each line the go.mod under root requires with no
+// indirect mark, the module version the build compiles for it (builtModule).
+// This also covers the required module, or the target of the replace that
+// applies to it.
 func listDirectDeps(root string) ([]depInfo, error) {
 	goModPath := filepath.Join(root, "go.mod")
 	data, err := os.ReadFile(goModPath)
@@ -272,19 +292,20 @@ func listDirectDeps(root string) ([]depInfo, error) {
 		return nil, err
 	}
 
-	replaced := set.New[string]()
-	for _, r := range f.Replace {
-		replaced.Add(r.Old.Path)
-	}
 	var deps []depInfo
 	for _, req := range f.Require {
-		if req.Indirect || isOrgModulePath(req.Mod.Path) || replaced.Contains(req.Mod.Path) {
+		if req.Indirect {
 			continue
 		}
-		deps = append(deps, depInfo{
-			Path:    req.Mod.Path,
-			Version: req.Mod.Version,
-		})
+		built, replaceLine, ok := builtModule(f, req)
+		if !ok {
+			continue
+		}
+		dep := depInfo{Path: built.Path, Version: built.Version}
+		if replaceLine != 0 {
+			dep.ReplaceOf, dep.ReplaceLine = req.Mod.Path, replaceLine
+		}
+		deps = append(deps, dep)
 	}
 	return deps, nil
 }

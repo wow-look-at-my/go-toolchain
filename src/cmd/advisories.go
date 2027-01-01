@@ -269,6 +269,8 @@ type raisePlan struct {
 	Fixed []string
 	// Unfixed names the advisories that still cover the module and name no version it can move to.
 	Unfixed []string
+	// ReplaceLine is the go.mod line of the replace whose target Module is, zero for a required module.
+	ReplaceLine int
 }
 
 // planRaise walks module up from version until no advisory with a usable

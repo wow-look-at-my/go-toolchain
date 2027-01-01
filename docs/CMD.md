@@ -20,7 +20,14 @@ Each rule reads the `require` lines of the module's `go.mod`. They run in `RunTe
 | Is a direct dependency, and a newer version exists | Emits a warning of its own that names the module, the required version and the newest version. Each counts toward the warnings budget ([WARNINGS-GATE.md](WARNINGS-GATE.md)) | `deps.go` and `depsreport.go`, after `go mod tidy` |
 | Is an indirect dependency, and a newer version exists | Nothing | |
 
-An org module follows a branch head ([ORG-PINS.md](ORG-PINS.md)), and a replaced module builds from its replacement. Neither rule reads the version on such a `require` line. A module the run raised is not also warned about.
+Both rules judge the module version the build compiles for a `require` line (`builtModule`, `replaces.go`). A `replace` line applies to a require when its old side names the required version, or names no version. A `replace` for another version does not apply. The required module is judged as any other. When a `replace` applies, its target is judged in place of the required module:
+
+| The target of the `replace` | Advisory | Outdated |
+| --- | --- | --- |
+| A module path with a version | Asked about at that version. A covered target is a warning that names the `replace` line, the advisories and the lowest version no advisory covers. The line is not rewritten: the run raises `require` lines only | Asked about at that version. A newer version is a warning that names the `replace` line |
+| A directory | Not asked about | Not asked about |
+
+An org module follows a branch head ([ORG-PINS.md](ORG-PINS.md)), as a required module or as the target of a `replace`. No version describes it and neither rule judges it. A module the run raised is not also warned about.
 
 ### The raise past an advisory
 

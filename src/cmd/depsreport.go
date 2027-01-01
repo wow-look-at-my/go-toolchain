@@ -98,6 +98,10 @@ func (dc *DepChecker) WaitWithProgress() []OutdatedDep {
 // dependency, so each counts toward the warnings budget.
 func warnOutdatedDeps(deps []OutdatedDep) {
 	for _, dep := range deps {
+		if dep.ReplaceOf != "" {
+			logger.Warn("⇒ outdated dependency: the replace of %s on go.mod line %d builds %s at %s, and the newest version is %s", dep.ReplaceOf, dep.ReplaceLine, dep.Path, dep.Version, dep.Update)
+			continue
+		}
 		logger.Warn("⇒ outdated dependency: %s is required at %s, and the newest version is %s", dep.Path, dep.Version, dep.Update)
 	}
 }
@@ -141,7 +145,8 @@ func WaitForOutdatedDeps(dc *DepChecker) bool {
 	// Separate auto-update deps from manual deps
 	var toAutoUpdate, manual []OutdatedDep
 	for _, dep := range deps {
-		if autoUpdatePrefix != "" && strings.HasPrefix(dep.Path, autoUpdatePrefix) {
+		// A replace target is not raised by go get on the required module, so it stays a warning.
+		if autoUpdatePrefix != "" && dep.ReplaceOf == "" && strings.HasPrefix(dep.Path, autoUpdatePrefix) {
 			toAutoUpdate = append(toAutoUpdate, dep)
 		} else {
 			manual = append(manual, dep)

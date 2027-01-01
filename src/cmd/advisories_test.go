@@ -383,6 +383,41 @@ func TestRaiseVulnerableDepsRewritesOnlyTheCoveredRequires(t *testing.T) {
 	assert.Len(t, asked, 1, "a second pass over the raised go.mod asks nothing again")
 }
 
+func TestRaiseVulnerableDepsJudgesWhatEachReplaceBuilds(t *testing.T) {
+	t.Serial()
+	logger.ResetWarnCount()
+	defer logger.ResetWarnCount()
+	var asked []string
+	advisoryServer(t, func(w http.ResponseWriter, r *http.Request) {
+		asked = append(asked, r.URL.Query().Get("affects"))
+		writeAdvisories(t, w,
+			advisoryJSON("GHSA-orig", "go", "example.com/applies", "< 9.0.0", "9.0.0", nil),
+			advisoryJSON("GHSA-fork", "go", "example.com/applies-fork", "< 1.0.8", "1.0.8", nil),
+			advisoryJSON("GHSA-othr", "go", "example.com/other", "< 1.1.5", "1.1.5", nil),
+			advisoryJSON("GHSA-whol", "go", "example.com/whole-fork", "<= 2.0.0", nil, nil),
+			advisoryJSON("GHSA-locl", "go", "example.com/local", "< 9.0.0", "9.0.0", nil),
+		)
+	})
+	root := writeOrgPinFiles(t, map[string]string{"go.mod": replaceGoMod})
+
+	require.NoError(t, raiseVulnerableDeps(root))
+
+	assert.Equal(t, []string{"example.com/applies-fork@1.0.5,example.com/other@1.1.0,example.com/whole-fork@1.3.0"}, asked,
+		"a replace that applies is asked about by its target, a replace for another version leaves the required module, and a directory is not asked about")
+	data, err := os.ReadFile(filepath.Join(root, "go.mod"))
+	require.NoError(t, err)
+	assert.Equal(t, strings.Replace(replaceGoMod, "example.com/other v1.1.0", "example.com/other v1.1.5", 1), string(data),
+		"only the require no replace applies to is raised, and no replace line is rewritten")
+	assert.True(t, raisedByAdvisory.Contains("example.com/other"))
+	assert.False(t, raisedByAdvisory.Contains("example.com/applies-fork"))
+	assert.Equal(t, int64(2), logger.WarnCount())
+	texts := warningTexts()
+	assert.Contains(t, texts, "the replace on go.mod line 12 builds example.com/applies-fork v1.0.5, which GHSA-fork covers; the lowest version no advisory covers is v1.0.8")
+	assert.Contains(t, texts, "the replace on go.mod line 16 builds example.com/whole-fork v1.3.0, which GHSA-whol covers, and no advisory names a patched version it can move to")
+	assert.NotContains(t, texts, "GHSA-orig")
+	assert.NotContains(t, texts, "GHSA-locl")
+}
+
 func TestRaiseVulnerableDepsLeavesACleanModuleUnwritten(t *testing.T) {
 	t.Serial()
 	advisoryServer(t, func(w http.ResponseWriter, r *http.Request) { writeAdvisories(t, w) })

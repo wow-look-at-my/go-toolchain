@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -28,8 +29,9 @@ func TestMain(m *testing.M) {
 // reportNoUpdates answers every module asked about as reported with no update.
 func reportNoUpdates(_ string, paths []string) (map[string]string, error) {
 	answer := map[string]string{}
-	for _, path := range paths {
-		answer[path] = ""
+	for _, query := range paths {
+		name, _, _ := strings.Cut(query, "@")
+		answer[name] = ""
 	}
 	return answer, nil
 }

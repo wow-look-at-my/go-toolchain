@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"golang.org/x/mod/modfile"
+	"golang.org/x/mod/module"
 
 	"github.com/wow-look-at-my/go-containers/set"
 	"github.com/wow-look-at-my/go-toolchain/src/logger"
@@ -53,9 +54,9 @@ func raiseVulnerableDeps(root string) error {
 	}
 	// Each entry names a module at its required version, so the list answers only the advisories that cover it there.
 	affects := make([]string, 0, len(candidates))
-	for _, req := range candidates {
-		version := strings.TrimSuffix(strings.TrimPrefix(req.Mod.Version, "v"), "+incompatible")
-		affects = append(affects, req.Mod.Path+"@"+version)
+	for _, subject := range candidates {
+		version := strings.TrimSuffix(strings.TrimPrefix(subject.Mod.Version, "v"), "+incompatible")
+		affects = append(affects, subject.Mod.Path+"@"+version)
 	}
 	advs, err := advisoryLookupFunc(affects)
 	if err != nil {
@@ -94,46 +95,65 @@ func advisoryLookupFailed(err error) error {
 	return nil
 }
 
-// advisoryCandidates answers the requires an advisory can raise. An org module
-// follows a branch head, and a replaced module builds from its replacement, so
-// a version on either require line decides nothing.
-func advisoryCandidates(file *modfile.File) []*modfile.Require {
-	replaced := set.New[string]()
-	for _, r := range file.Replace {
-		replaced.Add(r.Old.Path)
-	}
-	var candidates []*modfile.Require
+// advisorySubject is a module version the build compiles for a require line.
+type advisorySubject struct {
+	Mod module.Version
+	// ReplaceLine is the go.mod line of the replace whose target Mod is, zero for the required module itself.
+	ReplaceLine int
+}
+
+// advisoryCandidates answers what the advisories are asked about: for each
+// require line, the module version the build compiles for it (builtModule).
+func advisoryCandidates(file *modfile.File) []advisorySubject {
+	var candidates []advisorySubject
 	for _, req := range file.Require {
-		if isOrgModulePath(req.Mod.Path) || replaced.Contains(req.Mod.Path) {
+		built, replaceLine, ok := builtModule(file, req)
+		if !ok {
 			continue
 		}
-		candidates = append(candidates, req)
+		candidates = append(candidates, advisorySubject{Mod: built, ReplaceLine: replaceLine})
 	}
 	return candidates
 }
 
 // planRaises plans each candidate against the advisories.
-func planRaises(candidates []*modfile.Require, advs []advisory) ([]raisePlan, error) {
+func planRaises(candidates []advisorySubject, advs []advisory) ([]raisePlan, error) {
 	var plans []raisePlan
-	for _, req := range candidates {
-		plan, err := planRaise(req.Mod.Path, req.Mod.Version, advs)
+	for _, subject := range candidates {
+		plan, err := planRaise(subject.Mod.Path, subject.Mod.Version, advs)
 		if err != nil {
 			return nil, err
 		}
 		if plan.To == "" && len(plan.Unfixed) == 0 {
 			continue
 		}
+		plan.ReplaceLine = subject.ReplaceLine
 		plans = append(plans, plan)
 	}
 	return plans, nil
 }
 
+// warnCoveredReplacement names a replace whose target an advisory covers. The
+// run raises require lines only, so the replace line stays as it is.
+func warnCoveredReplacement(plan raisePlan) {
+	covering := strings.Join(append(append([]string{}, plan.Fixed...), plan.Unfixed...), ", ")
+	if plan.To == "" {
+		logger.Warn("⇒ advisories: the replace on go.mod line %d builds %s %s, which %s covers, and no advisory names a patched version it can move to", plan.ReplaceLine, plan.Module, plan.From, covering)
+		return
+	}
+	logger.Warn("⇒ advisories: the replace on go.mod line %d builds %s %s, which %s covers; the lowest version no advisory covers is %s", plan.ReplaceLine, plan.Module, plan.From, covering, plan.To)
+}
+
 // applyRaises sets each planned version in file and says what it did. An
 // advisory that names no version the module can move to is a warning, and the
-// require line stays as it is.
+// require line stays as it is. So is an advisory that covers a replace target.
 func applyRaises(file *modfile.File, plans []raisePlan) (bool, error) {
 	raised := false
 	for _, plan := range plans {
+		if plan.ReplaceLine != 0 {
+			warnCoveredReplacement(plan)
+			continue
+		}
 		at, err := raiseRequire(file, plan)
 		if err != nil {
 			return false, err
