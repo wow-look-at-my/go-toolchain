@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -175,12 +176,21 @@ func (dc *DepChecker) checkLive(stale []depInfo) ([]OutdatedDep, error) {
 	}
 	now := time.Now().Unix()
 	var outdated []OutdatedDep
+	var unanswered []string
 	for _, dep := range stale {
-		update := updates[dep.Path]
+		update, reported := updates[dep.Path]
+		if !reported {
+			// Nothing said this module is current, so the cache records nothing for it.
+			unanswered = append(unanswered, dep.Path)
+			continue
+		}
 		dc.cache.store(dep.Path, dep.Version, update, now)
 		if update != "" {
 			outdated = append(outdated, OutdatedDep{Path: dep.Path, Version: dep.Version, Update: update})
 		}
+	}
+	if len(unanswered) > 0 {
+		return outdated, fmt.Errorf("go list -m -u reported nothing for %s", strings.Join(unanswered, ", "))
 	}
 	return outdated, nil
 }
@@ -213,6 +223,8 @@ func parseModuleUpdates(out []byte) (map[string]string, error) {
 		if m.Error != nil {
 			return nil, fmt.Errorf("go list -m -u %s: %s", m.Path, m.Error.Err)
 		}
+		// A module the go command reported with no update is in the answer with an empty version.
+		updates[m.Path] = ""
 		if m.Update != nil {
 			updates[m.Path] = m.Update.Version
 		}

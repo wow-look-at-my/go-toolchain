@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -31,14 +32,23 @@ replace example.com/replaced => example.com/fork v1.0.0
 func outdatedFixture(t *testing.T, answers map[string]string, liveErr error) (root string, asked *[][]string) {
 	t.Helper()
 	cacheHome := t.TempDir()
-	t.Setenv("XDG_CACHE_HOME", cacheHome)
-	t.Setenv("HOME", cacheHome)
+	oldDir := depsCacheDirFunc
+	depsCacheDirFunc = func() (string, error) { return cacheHome, nil }
+	t.Cleanup(func() { depsCacheDirFunc = oldDir })
 	root = writeOrgPinFiles(t, map[string]string{"go.mod": outdatedGoMod})
 	asked = &[][]string{}
 	old := latestVersionsFunc
 	latestVersionsFunc = func(dir string, paths []string) (map[string]string, error) {
 		*asked = append(*asked, append([]string{}, paths...))
-		return answers, liveErr
+		if liveErr != nil {
+			return nil, liveErr
+		}
+		// Every module asked about is reported, with its newer version when answers names one.
+		reported := map[string]string{}
+		for _, path := range paths {
+			reported[path] = answers[path]
+		}
+		return reported, nil
 	}
 	t.Cleanup(func() { latestVersionsFunc = old })
 	logger.ResetWarnCount()
@@ -146,7 +156,72 @@ func TestParseModuleUpdatesReadsTheStream(t *testing.T) {
 	updates, err := parseModuleUpdates([]byte(out))
 
 	require.NoError(t, err)
-	assert.Equal(t, map[string]string{"example.com/a": "v1.2.0"}, updates)
+	assert.Equal(t, map[string]string{"example.com/a": "v1.2.0", "example.com/b": ""}, updates, "a module reported with no update is in the answer")
+}
+
+func TestAnExpiredUpToDateAnswerIsCheckedAgain(t *testing.T) {
+	t.Serial()
+	root, asked := outdatedFixture(t, nil, nil)
+	now := time.Now().Unix()
+	cache, err := openDepsCache()
+	require.NoError(t, err)
+	cache.store("example.com/direct-a", "v1.0.0", "", now-int64(upToDateCacheDuration.Seconds())-1)
+	cache.store("example.com/direct-b", "v1.4.0", "", now)
+	cache.close()
+
+	WaitForOutdatedDeps(CheckOutdatedDeps(root, nil))
+
+	require.Equal(t, [][]string{{"example.com/direct-a"}}, *asked, "the expired answer is asked about again, and the fresh one is not")
+	reopened, err := openDepsCache()
+	require.NoError(t, err)
+	defer reopened.close()
+	update, checkedAt, found := reopened.lookup("example.com/direct-a", "v1.0.0")
+	require.True(t, found)
+	assert.Equal(t, "", update)
+	assert.GreaterOrEqual(t, checkedAt, now, "the rechecked answer carries a fresh time")
+	assert.Equal(t, int64(0), logger.WarnCount())
+}
+
+func TestAModuleTheGoCommandDidNotReportIsNotCachedAsCurrent(t *testing.T) {
+	t.Serial()
+	root, _ := outdatedFixture(t, nil, nil)
+	var asked [][]string
+	latestVersionsFunc = func(dir string, paths []string) (map[string]string, error) {
+		asked = append(asked, append([]string{}, paths...))
+		return map[string]string{"example.com/direct-a": ""}, nil
+	}
+
+	WaitForOutdatedDeps(CheckOutdatedDeps(root, nil))
+
+	assert.Equal(t, int64(1), logger.WarnCount())
+	assert.Contains(t, warningTexts(), "reported nothing for example.com/direct-b")
+	cache, err := openDepsCache()
+	require.NoError(t, err)
+	_, _, found := cache.lookup("example.com/direct-b", "v1.4.0")
+	assert.False(t, found, "a module missing from the answer is recorded nowhere")
+	_, _, found = cache.lookup("example.com/direct-a", "v1.0.0")
+	assert.True(t, found, "a module the go command reported is recorded")
+	cache.close()
+
+	logger.ResetWarnCount()
+	WaitForOutdatedDeps(CheckOutdatedDeps(root, nil))
+
+	require.Len(t, asked, 2)
+	assert.Equal(t, []string{"example.com/direct-b"}, asked[1], "the unreported module is asked about again")
+}
+
+func TestLatestVersionsFailsWhenTheLinkedGoCommandFails(t *testing.T) {
+	t.Serial()
+	old := linkedGoOutputFunc
+	linkedGoOutputFunc = func(dir string, args ...string) ([]byte, error) {
+		return nil, errors.New("go list: exit status 1")
+	}
+	defer func() { linkedGoOutputFunc = old }()
+
+	_, err := latestVersions("/module", []string{"example.com/a"})
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "exit status 1")
 }
 
 func TestParseModuleUpdatesNamesAModuleThatFailed(t *testing.T) {

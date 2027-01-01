@@ -1,6 +1,8 @@
 package cmd
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -68,7 +70,8 @@ func TestDepChecker_Cancel(t *testing.T) {
 func TestCheckOutdatedDeps(t *testing.T) {
 	t.Serial()
 	// Cancel immediately rather than waiting: live checks need network access and can time out.
-	dc := CheckOutdatedDeps(moduleRoot(), nil)
+	root, _ := outdatedFixture(t, nil, nil)
+	dc := CheckOutdatedDeps(root, nil)
 	assert.NotNil(t, dc)
 	dc.Cancel()
 	<-dc.doneCh
@@ -156,8 +159,11 @@ func TestOpenDepsCache_CreatesDir(t *testing.T) {
 func TestDepChecker_run_DBOpenError(t *testing.T) {
 	t.Serial()
 	// Test when we can't open the DB (by using a bad HOME env)
-	t.Setenv("HOME", "/nonexistent/path/that/does/not/exist")
-	t.Setenv("XDG_CACHE_HOME", "/nonexistent/path/that/does/not/exist")
+	blocker := filepath.Join(t.TempDir(), "a-file")
+	require.NoError(t, os.WriteFile(blocker, nil, 0o644))
+	old := depsCacheDirFunc
+	depsCacheDirFunc = func() (string, error) { return blocker, nil }
+	defer func() { depsCacheDirFunc = old }()
 
 	dc := &DepChecker{
 		doneCh: make(chan struct{}),
@@ -166,4 +172,5 @@ func TestDepChecker_run_DBOpenError(t *testing.T) {
 
 	// Should complete (done=true) with an error
 	assert.True(t, dc.done)
+	assert.Error(t, dc.err, "a cache directory that cannot be made is the check's error")
 }

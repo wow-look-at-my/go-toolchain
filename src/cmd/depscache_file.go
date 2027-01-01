@@ -17,6 +17,9 @@ const (
 	cacheFile   = "deps.json"
 )
 
+// depsCacheDirFunc answers the directory the cache file's directory sits in, as a seam.
+var depsCacheDirFunc = os.UserCacheDir
+
 // depsCacheEntry is what a check recorded for a dependency. An empty Update
 // means the version was current when it was checked.
 type depsCacheEntry struct {
@@ -39,7 +42,7 @@ type fileDepsCache struct {
 // runs. The store maps a dependency and its version to a result, which needs
 // no engine. Depth: docs/CMD.md
 func openDepsCache() (depsCache, error) {
-	cacheDir, err := os.UserCacheDir()
+	cacheDir, err := depsCacheDirFunc()
 	if err != nil {
 		cacheDir = filepath.Join(os.Getenv("HOME"), ".cache")
 	}

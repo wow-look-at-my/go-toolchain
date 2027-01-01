@@ -143,9 +143,10 @@ tests:
 		ver=$(sed -n "s|^.*github.com/klauspost/compress \(v[0-9.]*\).*$|\1|p" go.mod | head -1)
 		echo "required: $ver"
 		cat go.sum
-		grep -q "^github.com/klauspost/compress $ver " go.sum
+		grep -Eq "^github.com/klauspost/compress $ver (h1|git):[^[:space:]]+$" go.sum
+		grep -Eq "^github.com/klauspost/compress $ver/go.mod (h1|git):[^[:space:]]+$" go.sum
 		echo "go.sum holds the required version"
-		if grep -q "^github.com/klauspost/compress v1.19.1 " go.sum; then echo "go.sum still holds the vulnerable version"; fi
+		if grep -Eq "^github.com/klauspost/compress v1\.19\.1[ /]" go.sum; then echo "go.sum still holds the vulnerable version"; fi
 	  timeout: 20m
 	  inputs:
 		env:
